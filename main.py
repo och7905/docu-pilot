@@ -17,7 +17,7 @@ from ai_generator import (
     DEFAULT_OLLAMA_MODEL,
     build_ai_request_prompt,
     generate_document_json,
-    generate_document_json_ollama,
+    get_default_model_for_provider,
     load_saved_api_key,
     parse_ai_json_response,
     save_api_key_to_env,
@@ -54,6 +54,8 @@ WEB_AI_SITES: dict[str, str] = {
     "ChatGPT 웹": "https://chatgpt.com/",
     "Claude 웹": "https://claude.ai/",
 }
+
+API_PROVIDERS: tuple[str, ...] = ("Gemini", "OpenAI", "Claude")
 
 
 def _get_ui_font_family() -> str:
@@ -96,6 +98,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
         self.exec_mode_var = ctk.StringVar(value=EXECUTION_MODES[0])
         self.web_ai_site_var = ctk.StringVar(value="Gemini 웹")
+        self.api_provider_var = ctk.StringVar(value="Gemini")
 
         self.title("AI 문서 자동화 도우미 (웹 AI 브릿지 지원)")
         self.geometry("1040x860")
@@ -159,25 +162,41 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _build_api_drawer(self) -> None:
         self.api_drawer = ctk.CTkFrame(self, corner_radius=10, fg_color=("gray92", "gray20"))
-        self.api_drawer.grid_columnconfigure(1, weight=1)
+        self.api_drawer.grid_columnconfigure(3, weight=1)
 
-        api_label = ctk.CTkLabel(
+        ctk.CTkLabel(
             self.api_drawer,
-            text="Gemini API Key (개발자/고급 전용):",
+            text="제공자:",
             font=self._font(size=12, weight="bold"),
+        ).grid(row=0, column=0, padx=(14, 6), pady=8, sticky="w")
+
+        self.drawer_provider_menu = ctk.CTkOptionMenu(
+            self.api_drawer,
+            variable=self.api_provider_var,
+            values=list(API_PROVIDERS),
+            width=105,
+            height=30,
+            font=self._font(size=12),
+            command=self._on_api_provider_changed,
         )
-        api_label.grid(row=0, column=0, padx=(14, 8), pady=8, sticky="w")
+        self.drawer_provider_menu.grid(row=0, column=1, padx=(0, 10), pady=8, sticky="w")
+
+        ctk.CTkLabel(
+            self.api_drawer,
+            text="API Key:",
+            font=self._font(size=12, weight="bold"),
+        ).grid(row=0, column=2, padx=(0, 6), pady=8, sticky="w")
 
         self.api_key_entry = ctk.CTkEntry(
             self.api_drawer,
-            placeholder_text="AIza... (.env 파일에서 자동 로드)",
+            placeholder_text="API 키 입력 (.env 파일에서 자동 로드)",
             height=30,
             show="*",
             font=self._font(size=12),
         )
-        self.api_key_entry.grid(row=0, column=1, padx=(0, 8), pady=8, sticky="ew")
+        self.api_key_entry.grid(row=0, column=3, padx=(0, 8), pady=8, sticky="ew")
 
-        saved_key = load_saved_api_key()
+        saved_key = load_saved_api_key(provider=self.api_provider_var.get())
         if saved_key:
             self.api_key_entry.insert(0, saved_key)
 
@@ -189,7 +208,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             command=self._on_save_api_key,
         )
-        self.save_api_btn.grid(row=0, column=2, padx=(0, 14), pady=8, sticky="e")
+        self.save_api_btn.grid(row=0, column=4, padx=(0, 14), pady=8, sticky="e")
 
     def _toggle_api_drawer(self) -> None:
         self._api_drawer_open = not self._api_drawer_open
@@ -598,7 +617,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.ollama_model_label = ctk.CTkLabel(
             self.direct_exec_panel,
-            text="Ollama 모델:",
+            text="로컬 모델명:",
             font=self._font(size=12, weight="bold"),
         )
         self.ollama_model_entry = ctk.CTkEntry(
@@ -608,6 +627,48 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
         )
         self.ollama_model_entry.insert(0, DEFAULT_OLLAMA_MODEL)
+
+        # API 직접 연결용 위젯 (제공자, 모델명, API 키)
+        self.api_provider_label = ctk.CTkLabel(
+            self.direct_exec_panel,
+            text="AI 제공자:",
+            font=self._font(size=12, weight="bold"),
+        )
+        self.api_provider_menu = ctk.CTkOptionMenu(
+            self.direct_exec_panel,
+            variable=self.api_provider_var,
+            values=list(API_PROVIDERS),
+            width=115,
+            height=30,
+            font=self._font(size=12),
+            command=self._on_api_provider_changed,
+        )
+        self.api_model_label = ctk.CTkLabel(
+            self.direct_exec_panel,
+            text="모델명:",
+            font=self._font(size=12, weight="bold"),
+        )
+        self.api_model_entry = ctk.CTkEntry(
+            self.direct_exec_panel,
+            height=30,
+            font=self._font(size=12),
+        )
+        self.api_model_entry.insert(0, get_default_model_for_provider("Gemini"))
+
+        self.direct_api_key_label = ctk.CTkLabel(
+            self.direct_exec_panel,
+            text="API 키:",
+            font=self._font(size=12, weight="bold"),
+        )
+        self.direct_api_key_entry = ctk.CTkEntry(
+            self.direct_exec_panel,
+            placeholder_text="API 키 입력 (.env 자동 로드)",
+            height=30,
+            show="*",
+            font=self._font(size=12),
+        )
+        if saved_key := load_saved_api_key(provider="Gemini"):
+            self.direct_api_key_entry.insert(0, saved_key)
 
         self.direct_open_output_btn = ctk.CTkButton(
             self.direct_exec_panel,
@@ -655,6 +716,18 @@ class AIDocAutomationApp(ctk.CTk):
         self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 10), sticky="ew")
         self.log_textbox.configure(state="disabled")
 
+    def _on_api_provider_changed(self, provider: str) -> None:
+        default_model = get_default_model_for_provider(provider)
+        self.api_model_entry.delete(0, "end")
+        self.api_model_entry.insert(0, default_model)
+
+        saved_key = load_saved_api_key(provider=provider)
+        self.api_key_entry.delete(0, "end")
+        self.direct_api_key_entry.delete(0, "end")
+        if saved_key:
+            self.api_key_entry.insert(0, saved_key)
+            self.direct_api_key_entry.insert(0, saved_key)
+
     def _on_execution_mode_changed(self, selected_exec_mode: str) -> None:
         if selected_exec_mode == EXECUTION_MODES[0]:
             self.direct_exec_panel.grid_forget()
@@ -664,23 +737,38 @@ class AIDocAutomationApp(ctk.CTk):
         self.web_bridge_panel.grid_forget()
         self.direct_exec_panel.grid(row=3, column=0, padx=14, pady=(0, 12), sticky="ew")
 
-        self.ollama_model_label.grid_forget()
-        self.ollama_model_entry.grid_forget()
-        self.direct_open_output_btn.grid_forget()
-        self.execute_btn.grid_forget()
+        for widget in (
+            self.ollama_model_label,
+            self.ollama_model_entry,
+            self.api_provider_label,
+            self.api_provider_menu,
+            self.api_model_label,
+            self.api_model_entry,
+            self.direct_api_key_label,
+            self.direct_api_key_entry,
+            self.direct_open_output_btn,
+            self.execute_btn,
+        ):
+            widget.grid_forget()
 
         if selected_exec_mode == EXECUTION_MODES[1]:
             # 로컬 Ollama
-            self.ollama_model_label.grid(row=0, column=0, padx=(10, 8), pady=(10, 6), sticky="w")
-            self.ollama_model_entry.grid(row=0, column=1, padx=(0, 10), pady=(10, 6), sticky="ew")
+            self.ollama_model_label.grid(row=0, column=0, padx=(10, 8), pady=(10, 8), sticky="w")
+            self.ollama_model_entry.grid(row=0, column=1, padx=(0, 10), pady=(10, 8), sticky="ew")
             self.direct_open_output_btn.grid(row=1, column=0, padx=(10, 8), pady=(0, 10), sticky="w")
+            self.execute_btn.configure(text="로컬 AI로 바로 문서 생성하기")
             self.execute_btn.grid(row=1, column=1, padx=(0, 10), pady=(0, 10), sticky="ew")
         else:
             # API 직접 연결
-            self.direct_open_output_btn.grid(row=0, column=0, padx=(10, 8), pady=10, sticky="w")
-            self.execute_btn.grid(row=0, column=1, padx=(0, 10), pady=10, sticky="ew")
-            if not self._api_drawer_open and not self.api_key_entry.get().strip():
-                self._toggle_api_drawer()
+            self.api_provider_label.grid(row=0, column=0, padx=(10, 8), pady=(10, 6), sticky="w")
+            self.api_provider_menu.grid(row=0, column=1, padx=(0, 10), pady=(10, 6), sticky="w")
+            self.api_model_label.grid(row=1, column=0, padx=(10, 8), pady=(0, 6), sticky="w")
+            self.api_model_entry.grid(row=1, column=1, padx=(0, 10), pady=(0, 6), sticky="ew")
+            self.direct_api_key_label.grid(row=2, column=0, padx=(10, 8), pady=(0, 8), sticky="w")
+            self.direct_api_key_entry.grid(row=2, column=1, padx=(0, 10), pady=(0, 8), sticky="ew")
+            self.direct_open_output_btn.grid(row=3, column=0, padx=(10, 8), pady=(0, 10), sticky="w")
+            self.execute_btn.configure(text="API로 바로 문서 생성하기")
+            self.execute_btn.grid(row=3, column=1, padx=(0, 10), pady=(0, 10), sticky="ew")
 
     def _copy_to_clipboard(self, text: str) -> None:
         try:
@@ -701,15 +789,20 @@ class AIDocAutomationApp(ctk.CTk):
             return self.clipboard_get()
 
     def _on_save_api_key(self) -> None:
-        raw_key = self.api_key_entry.get()
+        provider = self.api_provider_var.get()
+        raw_key = self.api_key_entry.get().strip() or self.direct_api_key_entry.get().strip()
         try:
-            env_path = save_api_key_to_env(raw_key)
+            env_path = save_api_key_to_env(raw_key, provider=provider)
         except (ValueError, ImportError, OSError) as exc:
             messagebox.showwarning("API 키 저장 오류", str(exc))
             return
 
-        self._append_log(f"Gemini API 키가 안전하게 저장되었습니다. ({env_path})")
-        messagebox.showinfo("저장 완료", "Gemini API 키가 .env 파일에 저장되었습니다.")
+        self.api_key_entry.delete(0, "end")
+        self.api_key_entry.insert(0, raw_key)
+        self.direct_api_key_entry.delete(0, "end")
+        self.direct_api_key_entry.insert(0, raw_key)
+        self._append_log(f"{provider} API 키가 안전하게 저장되었습니다. ({env_path})")
+        messagebox.showinfo("저장 완료", f"{provider} API 키가 .env 파일에 저장되었습니다.")
 
     def _on_open_output_folder(self) -> None:
         if self.current_project is None:
@@ -1246,7 +1339,9 @@ class AIDocAutomationApp(ctk.CTk):
             return
 
         exec_mode = self.exec_mode_var.get()
-        api_key = self.api_key_entry.get().strip()
+        api_provider = self.api_provider_var.get()
+        api_key = self.direct_api_key_entry.get().strip() or self.api_key_entry.get().strip()
+        api_model = self.api_model_entry.get().strip() or get_default_model_for_provider(api_provider)
         ollama_model = self.ollama_model_entry.get().strip() or DEFAULT_OLLAMA_MODEL
 
         self._is_generating = True
@@ -1255,7 +1350,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         worker = threading.Thread(
             target=self._run_generation_worker,
-            args=(payload, exec_mode, api_key, ollama_model),
+            args=(payload, exec_mode, api_provider, api_key, api_model, ollama_model),
             daemon=True,
         )
         worker.start()
@@ -1264,16 +1359,20 @@ class AIDocAutomationApp(ctk.CTk):
         self,
         payload: object,
         exec_mode: str,
+        api_provider: str,
         api_key: str,
+        api_model: str,
         ollama_model: str,
     ) -> None:
         try:
             if exec_mode == EXECUTION_MODES[1]:
-                ai_data = generate_document_json_ollama(
+                ai_data = generate_document_json(
                     full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
                     mode=payload.mode,  # type: ignore[attr-defined]
+                    api_key=None,
                     placeholders=payload.placeholders,  # type: ignore[attr-defined]
                     model=ollama_model,
+                    provider="Ollama (로컬)",
                 )
             else:
                 ai_data = generate_document_json(
@@ -1281,6 +1380,8 @@ class AIDocAutomationApp(ctk.CTk):
                     mode=payload.mode,  # type: ignore[attr-defined]
                     api_key=api_key,
                     placeholders=payload.placeholders,  # type: ignore[attr-defined]
+                    model=api_model,
+                    provider=api_provider,
                 )
 
             saved_path = generate_document_file(
@@ -1295,9 +1396,18 @@ class AIDocAutomationApp(ctk.CTk):
             err_msg = str(exc) or exc.__class__.__name__
             self.after(0, lambda msg=err_msg: self._on_generation_error(msg))
 
+    def _reset_execute_button_label(self) -> None:
+        exec_mode = self.exec_mode_var.get()
+        if exec_mode == EXECUTION_MODES[1]:
+            self.execute_btn.configure(state="normal", text="로컬 AI로 바로 문서 생성하기")
+        elif exec_mode == EXECUTION_MODES[2]:
+            self.execute_btn.configure(state="normal", text="API로 바로 문서 생성하기")
+        else:
+            self.execute_btn.configure(state="normal", text="문서 생성 실행")
+
     def _on_generation_success(self, saved_path: Path) -> None:
         self._is_generating = False
-        self.execute_btn.configure(state="normal", text="문서 생성 실행")
+        self._reset_execute_button_label()
         self.web_open_output_btn.configure(state="normal")
         self.direct_open_output_btn.configure(state="normal")
         self._append_log(f"문서 생성 완료! 저장 경로: {saved_path}")
@@ -1308,7 +1418,7 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _on_generation_error(self, error_message: str) -> None:
         self._is_generating = False
-        self.execute_btn.configure(state="normal", text="문서 생성 실행")
+        self._reset_execute_button_label()
         self._append_log(f"오류: 문서 생성 실패 - {error_message}")
         messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
 

@@ -1,4 +1,4 @@
-"""Gemini API 호출 및 구조화된 JSON 응답 파싱 모듈."""
+"""통합 LLM(litellm) 기반 멀티 AI 호출 및 구조화된 JSON 응답 파싱 모듈."""
 
 from __future__ import annotations
 
@@ -7,11 +7,34 @@ import os
 from pathlib import Path
 import re
 from typing import Any
-from urllib import error as url_error
-from urllib import request as url_request
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-DEFAULT_OLLAMA_MODEL = "llama3.1"
+DEFAULT_OLLAMA_MODEL = "qwen2.5"
+OLLAMA_API_BASE = "http://localhost:11434"
+
+PROVIDER_CONFIGS: dict[str, dict[str, str]] = {
+    "Gemini": {
+        "prefix": "gemini/",
+        "default_model": "gemini/gemini-3.8-flash",
+        "env_var": "GEMINI_API_KEY",
+    },
+    "OpenAI": {
+        "prefix": "openai/",
+        "default_model": "openai/gpt-5.6-terra",
+        "env_var": "OPENAI_API_KEY",
+    },
+    "Claude": {
+        "prefix": "anthropic/",
+        "default_model": "anthropic/claude-sonnet-5",
+        "env_var": "ANTHROPIC_API_KEY",
+    },
+    "Ollama (로컬)": {
+        "prefix": "ollama/",
+        "default_model": "ollama/qwen2.5",
+        "env_var": "",
+    },
+}
+
+DEFAULT_GEMINI_MODEL = PROVIDER_CONFIGS["Gemini"]["default_model"]
 
 _MODE1_JSON_SCHEMA_GUIDE = """
 [필수 JSON 응답 형식]
@@ -36,8 +59,37 @@ _MODE1_JSON_SCHEMA_GUIDE = """
 """.strip()
 
 
-def load_saved_api_key(env_path: Path | None = None) -> str:
-    """`.env` 파일 또는 환경변수에서 `GEMINI_API_KEY`를 읽어 반환한다."""
+def get_default_model_for_provider(provider: str) -> str:
+    """제공자 이름에 해당하는 추천 기본 모델명을 반환한다."""
+    cfg = PROVIDER_CONFIGS.get(provider)
+    if cfg:
+        return cfg["default_model"]
+    return DEFAULT_GEMINI_MODEL
+
+
+def normalize_provider_model(provider: str, model_name: str | None = None) -> str:
+    """제공자별 litellm 모델명 규격(provider/model)으로 정규화한다."""
+    cfg = PROVIDER_CONFIGS.get(provider)
+    if not cfg:
+        raise ValueError(f"지원하지 않는 AI 제공자입니다: {provider}")
+
+    cleaned = (model_name or "").strip()
+    if not cleaned:
+        return cfg["default_model"]
+
+    known_prefixes = ("gemini/", "openai/", "anthropic/", "ollama/")
+    if cleaned.startswith(known_prefixes):
+        return cleaned
+    return f"{cfg['prefix']}{cleaned}"
+
+
+def load_saved_api_key(provider: str = "Gemini", env_path: Path | None = None) -> str:
+    """`.env` 파일 또는 환경변수에서 해당 제공자의 API 키를 읽어 반환한다."""
+    cfg = PROVIDER_CONFIGS.get(provider, PROVIDER_CONFIGS["Gemini"])
+    env_var = cfg["env_var"]
+    if not env_var:
+        return ""
+
     try:
         from dotenv import load_dotenv
 
@@ -48,14 +100,22 @@ def load_saved_api_key(env_path: Path | None = None) -> str:
             load_dotenv(override=False)
     except ImportError:
         pass
-    return os.getenv("GEMINI_API_KEY", "").strip()
+    return os.getenv(env_var, "").strip()
 
 
-def save_api_key_to_env(api_key: str, env_path: Path | None = None) -> Path:
-    """사용자가 입력한 `GEMINI_API_KEY`를 `.env` 파일과 현재 프로세스 환경변수에 저장한다."""
+def save_api_key_to_env(
+    api_key: str,
+    provider: str = "Gemini",
+    env_path: Path | None = None,
+) -> Path:
+    """사용자가 입력한 API 키를 `.env` 파일과 현재 프로세스 환경변수에 저장한다."""
+    cfg = PROVIDER_CONFIGS.get(provider)
+    if not cfg or not cfg["env_var"]:
+        raise ValueError(f"'{provider}' 제공자는 API 키 저장이 필요하지 않습니다.")
+
     cleaned = api_key.strip()
     if not cleaned:
-        raise ValueError("저장할 Gemini API 키를 입력해주세요.")
+        raise ValueError(f"저장할 {provider} API 키를 입력해주세요.")
 
     try:
         from dotenv import set_key
@@ -68,22 +128,30 @@ def save_api_key_to_env(api_key: str, env_path: Path | None = None) -> Path:
     if not target_env.exists():
         target_env.write_text("", encoding="utf-8")
 
-    set_key(str(target_env), "GEMINI_API_KEY", cleaned)
-    os.environ["GEMINI_API_KEY"] = cleaned
+    env_var = cfg["env_var"]
+    set_key(str(target_env), env_var, cleaned)
+    os.environ[env_var] = cleaned
     return target_env
 
 
-def resolve_api_key(ui_api_key: str | None = None) -> str:
-    """UI 입력값 또는 `.env`/환경변수에서 유효한 API 키를 결정한다."""
+def resolve_api_key(ui_api_key: str | None = None, provider: str = "Gemini") -> str | None:
+    """UI 입력값 또는 `.env`/환경변수에서 해당 제공자의 API 키를 결정한다."""
+    cfg = PROVIDER_CONFIGS.get(provider)
+    if not cfg:
+        raise ValueError(f"지원하지 않는 AI 제공자입니다: {provider}")
+
+    if not cfg["env_var"]:
+        return None
+
     if ui_api_key and ui_api_key.strip():
         return ui_api_key.strip()
 
-    env_key = load_saved_api_key()
+    env_key = load_saved_api_key(provider=provider)
     if env_key:
         return env_key
 
     raise ValueError(
-        "Gemini API 키가 설정되지 않았습니다. 상단 입력칸에 API 키를 입력하거나 .env 파일에 GEMINI_API_KEY를 설정해주세요."
+        f"{provider} API 키가 설정되지 않았습니다. API 키를 입력하거나 .env 파일에 {cfg['env_var']}를 설정해주세요."
     )
 
 
@@ -93,12 +161,10 @@ def extract_json_object_text(raw_text: str) -> str:
     if not cleaned:
         raise ValueError("AI 응답 텍스트가 비어 있습니다.")
 
-    # 1. 마크다운 코드블록(```json ... ``` 또는 ``` ... ```) 내부 우선 추출
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
     if fence_match:
         return fence_match.group(1).strip()
 
-    # 2. 문자열 리터럴/이스케이프를 고려해 최외곽 { ... } 균형 추출
     start_idx = cleaned.find("{")
     if start_idx == -1:
         raise ValueError("응답에서 JSON 객체('{...}')를 찾을 수 없습니다.")
@@ -125,7 +191,6 @@ def extract_json_object_text(raw_text: str) -> str:
                 if depth == 0:
                     return cleaned[start_idx : idx + 1].strip()
 
-    # 닫히지 않은 경우 마지막 '}'까지라도 반환해 JSONDecoder가 정확한 위치 오류를 알리도록 함
     end_idx = cleaned.rfind("}")
     if end_idx > start_idx:
         return cleaned[start_idx : end_idx + 1].strip()
@@ -159,7 +224,6 @@ def parse_ai_json_response(
                 normalized.setdefault(tag, "")
         return normalized
 
-    # 모드 1 검증
     sections = data.get("sections")
     if not isinstance(sections, list) or not sections:
         raise ValueError("모드 1 응답 JSON에 'sections' 목록이 비어 있거나 올바르지 않습니다.")
@@ -184,41 +248,37 @@ def build_ai_request_prompt(
     return full_prompt.strip()
 
 
-def generate_document_json_ollama(
-    full_prompt: str,
-    mode: str,
-    placeholders: list[str] | None = None,
-    model: str = DEFAULT_OLLAMA_MODEL,
-    endpoint: str = "http://localhost:11434/api/generate",
-) -> dict[str, Any]:
-    """로컬 Ollama 서버를 호출해 문서 생성용 구조화 JSON 데이터를 반환한다."""
-    request_prompt = build_ai_request_prompt(full_prompt, mode, placeholders)
-    payload_bytes = json.dumps(
-        {
-            "model": model,
-            "prompt": request_prompt,
-            "format": "json",
-            "stream": False,
-        }
-    ).encode("utf-8")
+def _translate_llm_error(exc: Exception, provider: str) -> Exception:
+    """litellm/네트워크/인증 예외를 사용자가 이해하기 쉬운 한글 예외로 변환한다."""
+    msg = str(exc) or exc.__class__.__name__
+    lower_msg = msg.lower()
 
-    req = url_request.Request(
-        endpoint,
-        data=payload_bytes,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with url_request.urlopen(req, timeout=180) as resp:
-            raw_body = resp.read().decode("utf-8")
-    except url_error.URLError as exc:
-        raise ConnectionError(
-            "로컬 Ollama 서버(localhost:11434)에 연결할 수 없습니다. Ollama가 실행 중인지 확인해주세요."
-        ) from exc
+    if provider == "Ollama (로컬)" and (
+        "connection" in lower_msg
+        or "refused" in lower_msg
+        or "11434" in lower_msg
+        or "connecterror" in exc.__class__.__name__.lower()
+    ):
+        return ConnectionError(
+            "로컬 Ollama가 실행 중이지 않습니다. Ollama를 먼저 실행해 주세요."
+        )
 
-    outer = json.loads(raw_body)
-    response_text = str(outer.get("response") or "")
-    return parse_ai_json_response(response_text, mode=mode, placeholders=placeholders)
+    if (
+        "authentication" in exc.__class__.__name__.lower()
+        or "401" in lower_msg
+        or "invalid_api_key" in lower_msg
+        or "incorrect api key" in lower_msg
+        or "api key not valid" in lower_msg
+    ):
+        return ValueError(f"{provider} API 키가 올바르지 않습니다. 키를 다시 확인해 주세요.")
+
+    if "rate" in lower_msg and "limit" in lower_msg:
+        return RuntimeError(f"{provider} 요청 한도(Rate Limit)를 초과했습니다. 잠시 후 다시 시도해 주세요.")
+
+    if "not found" in lower_msg or "404" in lower_msg:
+        return ValueError(f"{provider} 모델명을 찾을 수 없습니다. 모델명을 확인해 주세요. ({msg})")
+
+    return RuntimeError(f"{provider} 호출 중 오류가 발생했습니다: {msg}")
 
 
 def generate_document_json(
@@ -226,28 +286,60 @@ def generate_document_json(
     mode: str,
     api_key: str | None = None,
     placeholders: list[str] | None = None,
-    model: str = DEFAULT_GEMINI_MODEL,
+    model: str | None = None,
+    provider: str = "Gemini",
 ) -> dict[str, Any]:
-    """Gemini API를 호출해 문서 생성용 구조화 JSON 데이터를 반환한다."""
-    resolved_key = resolve_api_key(api_key)
+    """litellm.completion()을 통해 Gemini, OpenAI, Claude, 로컬 Ollama를 통합 호출한다."""
+    resolved_model = normalize_provider_model(provider, model)
+    resolved_key = resolve_api_key(api_key, provider=provider)
 
     try:
-        from google import genai
-        from google.genai import types
+        import litellm
     except ImportError as exc:
         raise ImportError(
-            "google-genai 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+            "litellm 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
         ) from exc
 
     request_prompt = build_ai_request_prompt(full_prompt, mode, placeholders)
-    client = genai.Client(api_key=resolved_key)
-    response = client.models.generate_content(
-        model=model,
-        contents=request_prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-        ),
-    )
+    kwargs: dict[str, Any] = {
+        "model": resolved_model,
+        "messages": [{"role": "user", "content": request_prompt}],
+    }
 
-    response_text = getattr(response, "text", "") or ""
+    if provider == "Ollama (로컬)":
+        kwargs["api_base"] = OLLAMA_API_BASE
+        kwargs["format"] = "json"
+    else:
+        kwargs["api_key"] = resolved_key
+        if provider in {"OpenAI", "Gemini"}:
+            kwargs["response_format"] = {"type": "json_object"}
+
+    try:
+        response = litellm.completion(**kwargs)
+    except Exception as exc:
+        raise _translate_llm_error(exc, provider=provider) from exc
+
+    response_text = ""
+    try:
+        response_text = response.choices[0].message.content or ""
+    except (AttributeError, IndexError, TypeError):
+        response_text = str(response)
+
     return parse_ai_json_response(response_text, mode=mode, placeholders=placeholders)
+
+
+def generate_document_json_ollama(
+    full_prompt: str,
+    mode: str,
+    placeholders: list[str] | None = None,
+    model: str = DEFAULT_OLLAMA_MODEL,
+) -> dict[str, Any]:
+    """로컬 Ollama 서버를 호출해 문서 생성용 구조화 JSON 데이터를 반환한다."""
+    return generate_document_json(
+        full_prompt=full_prompt,
+        mode=mode,
+        api_key=None,
+        placeholders=placeholders,
+        model=model,
+        provider="Ollama (로컬)",
+    )
