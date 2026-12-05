@@ -363,12 +363,124 @@ def fill_template_pptx(
     return output_path
 
 
+def _set_paragraphs_text_preserve_format(paragraphs: list[object], new_text: str) -> None:
+    """셀 내부 문단의 기존 폰트·정렬 서식을 유지하면서 텍스트를 교체한다."""
+    if not paragraphs:
+        return
+
+    first_para = paragraphs[0]
+    runs = list(getattr(first_para, "runs", []))
+    if runs:
+        runs[0].text = new_text  # type: ignore[attr-defined]
+        for extra_run in runs[1:]:
+            extra_run.text = ""  # type: ignore[attr-defined]
+    elif hasattr(first_para, "add_run"):
+        first_para.add_run(new_text)  # type: ignore[attr-defined]
+    else:
+        first_para.text = new_text  # type: ignore[attr-defined]
+
+    for extra_para in paragraphs[1:]:
+        for run in getattr(extra_para, "runs", []):
+            run.text = ""
+
+
+def fill_template_auto_table_docx(
+    template_path: Path,
+    replacements: dict[str, str],
+    cell_mappings: dict[str, list[Any]],
+    output_dir: Path,
+) -> Path:
+    """모드 2(auto_table): `.docx` 표의 감지된 빈 셀 좌표에 서식을 유지하며 값을 채운다."""
+    try:
+        from docx import Document
+    except ImportError as exc:
+        raise ImportError(
+            "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        ) from exc
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    doc = Document(str(template_path))
+
+    for field_name, targets in cell_mappings.items():
+        value = replacements.get(field_name, "")
+        for target in targets:
+            t_idx = target.table_index
+            r_idx = target.row_index
+            c_idx = target.col_index
+            if 0 <= t_idx < len(doc.tables):
+                table = doc.tables[t_idx]
+                if 0 <= r_idx < len(table.rows) and 0 <= c_idx < len(table.rows[r_idx].cells):
+                    cell = table.cell(r_idx, c_idx)
+                    _set_paragraphs_text_preserve_format(list(cell.paragraphs), value)
+
+    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.docx"
+    output_path = output_dir / out_name
+    doc.save(str(output_path))
+    return output_path
+
+
+def fill_template_auto_table_pptx(
+    template_path: Path,
+    replacements: dict[str, str],
+    cell_mappings: dict[str, list[Any]],
+    output_dir: Path,
+) -> Path:
+    """모드 2(auto_table): `.pptx` 표의 감지된 빈 셀 좌표에 서식을 유지하며 값을 채운다."""
+    try:
+        from pptx import Presentation
+    except ImportError as exc:
+        raise ImportError(
+            "python-pptx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        ) from exc
+
+    def _iter_tables(shape: object):
+        if getattr(shape, "has_table", False):
+            yield shape.table  # type: ignore[attr-defined]
+        if hasattr(shape, "shapes"):
+            for child in shape.shapes:  # type: ignore[attr-defined]
+                yield from _iter_tables(child)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prs = Presentation(str(template_path))
+
+    slide_tables: dict[int, list[object]] = {}
+    for s_idx, slide in enumerate(prs.slides):
+        tables_on_slide: list[object] = []
+        for shape in slide.shapes:
+            tables_on_slide.extend(_iter_tables(shape))
+        slide_tables[s_idx] = tables_on_slide
+
+    for field_name, targets in cell_mappings.items():
+        value = replacements.get(field_name, "")
+        for target in targets:
+            s_idx = target.slide_index if target.slide_index is not None else 0
+            t_idx = target.table_index
+            r_idx = target.row_index
+            c_idx = target.col_index
+            tables = slide_tables.get(s_idx, [])
+            if 0 <= t_idx < len(tables):
+                table = tables[t_idx]
+                if 0 <= r_idx < len(table.rows) and 0 <= c_idx < len(table.rows[r_idx].cells):  # type: ignore[attr-defined]
+                    cell = table.cell(r_idx, c_idx)  # type: ignore[attr-defined]
+                    if cell.text_frame:
+                        _set_paragraphs_text_preserve_format(list(cell.text_frame.paragraphs), value)
+                    else:
+                        cell.text = value
+
+    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.pptx"
+    output_path = output_dir / out_name
+    prs.save(str(output_path))
+    return output_path
+
+
 def generate_document_file(
     data: dict[str, Any],
     output_format: str,
     output_dir: Path,
     mode: str = "모드 1",
     template_path: Path | None = None,
+    scan_mode: str = "tag",
+    cell_mappings: dict[str, list[Any]] | None = None,
 ) -> Path:
     """모드와 출력 형식에 맞춰 최종 `.docx` 또는 `.pptx` 파일을 생성해 저장한다."""
     if mode == "모드 2":
@@ -376,6 +488,15 @@ def generate_document_file(
             raise ValueError("양식 채우기 모드에서는 원본 양식 파일 경로가 필요합니다.")
         replacements = {str(k): "" if v is None else str(v) for k, v in data.items()}
         suffix = template_path.suffix.lower()
+
+        if scan_mode == "auto_table":
+            mappings = cell_mappings or {}
+            if suffix == ".docx":
+                return fill_template_auto_table_docx(template_path, replacements, mappings, output_dir)
+            if suffix == ".pptx":
+                return fill_template_auto_table_pptx(template_path, replacements, mappings, output_dir)
+            raise ValueError(f"지원하지 않는 양식 확장자입니다: {suffix}")
+
         if suffix == ".docx":
             return fill_template_docx(template_path, replacements, output_dir)
         if suffix == ".pptx":
