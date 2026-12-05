@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
+import subprocess
 import sys
+import threading
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from ai_generator import (
+    generate_document_json,
+    load_saved_api_key,
+    save_api_key_to_env,
+)
+from doc_writer import generate_document_file
 from document_parser import ReferenceParseResult, parse_reference_folder
 from file_manager import (
     ProjectSetupResult,
@@ -62,14 +71,15 @@ class AIDocAutomationApp(ctk.CTk):
         self.persona_map: dict[str, Path] = {}
         self.selected_template_path: Path | None = None
         self.detected_placeholders: list[str] = []
+        self._is_generating = False
 
         self.mode_var = ctk.StringVar(value="모드 1")
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
 
-        self.title("AI 문서 자동화 도우미 (양식 채우기 확장)")
-        self.geometry("980x790")
-        self.minsize(900, 720)
+        self.title("AI 문서 자동화 도우미")
+        self.geometry("1000x820")
+        self.minsize(920, 740)
 
         self.grid_columnconfigure(0, weight=4, uniform="col")
         self.grid_columnconfigure(1, weight=6, uniform="col")
@@ -91,7 +101,7 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=2, padx=20, pady=(14, 6), sticky="ew")
+        header.grid(row=0, column=0, columnspan=2, padx=20, pady=(12, 6), sticky="ew")
         header.grid_columnconfigure(0, weight=1)
 
         title_label = ctk.CTkLabel(
@@ -102,13 +112,47 @@ class AIDocAutomationApp(ctk.CTk):
         )
         title_label.grid(row=0, column=0, sticky="w")
 
+        right_controls = ctk.CTkFrame(header, fg_color="transparent")
+        right_controls.grid(row=0, column=1, sticky="e")
+
+        api_label = ctk.CTkLabel(
+            right_controls,
+            text="Gemini API Key:",
+            font=self._font(size=12, weight="bold"),
+        )
+        api_label.pack(side="left", padx=(0, 6))
+
+        self.api_key_entry = ctk.CTkEntry(
+            right_controls,
+            placeholder_text="AIza... (.env 자동 로드)",
+            width=210,
+            height=30,
+            show="*",
+            font=self._font(size=12),
+        )
+        self.api_key_entry.pack(side="left", padx=(0, 6))
+
+        saved_key = load_saved_api_key()
+        if saved_key:
+            self.api_key_entry.insert(0, saved_key)
+
+        self.save_api_btn = ctk.CTkButton(
+            right_controls,
+            text="키 저장",
+            width=64,
+            height=30,
+            font=self._font(size=12),
+            command=self._on_save_api_key,
+        )
+        self.save_api_btn.pack(side="left", padx=(0, 14))
+
         self.theme_switch = ctk.CTkSwitch(
-            header,
+            right_controls,
             text="다크 모드",
             font=self._font(size=12),
             command=self._toggle_appearance_mode,
         )
-        self.theme_switch.grid(row=0, column=1, sticky="e")
+        self.theme_switch.pack(side="left")
 
     def _build_left_column(self) -> None:
         left_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -437,6 +481,19 @@ class AIDocAutomationApp(ctk.CTk):
         )
         hint_label.grid(row=0, column=0, sticky="w")
 
+        self.open_output_btn = ctk.CTkButton(
+            bottom_bar,
+            text="결과 폴더 열기",
+            width=120,
+            height=36,
+            font=self._font(size=12, weight="bold"),
+            state="disabled",
+            fg_color=("#1f6aa5", "#1f6aa5"),
+            hover_color=("#144870", "#144870"),
+            command=self._on_open_output_folder,
+        )
+        self.open_output_btn.grid(row=0, column=1, padx=(0, 8), sticky="e")
+
         self.execute_btn = ctk.CTkButton(
             bottom_bar,
             text="문서 생성 실행",
@@ -447,7 +504,7 @@ class AIDocAutomationApp(ctk.CTk):
             hover_color=("#1b5e20", "#1b5e20"),
             command=self._on_execute_document_generation,
         )
-        self.execute_btn.grid(row=0, column=1, sticky="e")
+        self.execute_btn.grid(row=0, column=2, sticky="e")
 
     def _build_log_section(self) -> None:
         card = ctk.CTkFrame(self, corner_radius=12)
@@ -471,6 +528,35 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 12), sticky="ew")
         self.log_textbox.configure(state="disabled")
+
+    def _on_save_api_key(self) -> None:
+        raw_key = self.api_key_entry.get()
+        try:
+            env_path = save_api_key_to_env(raw_key)
+        except ValueError as exc:
+            messagebox.showwarning("API 키 확인", str(exc))
+            return
+        except OSError as exc:
+            messagebox.showerror("저장 오류", f".env 파일 저장 중 오류가 발생했습니다:\n{exc}")
+            return
+
+        self._append_log(f"Gemini API 키가 안전하게 저장되었습니다. ({env_path})")
+        messagebox.showinfo("저장 완료", "Gemini API 키가 .env 파일에 저장되었습니다.")
+
+    def _on_open_output_folder(self) -> None:
+        if self.current_project is None:
+            return
+        output_dir = self.current_project.subfolders["02_작성할_문서"]
+        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(output_dir))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(output_dir)])
+            else:
+                subprocess.Popen(["xdg-open", str(output_dir)])
+        except OSError as exc:
+            messagebox.showerror("폴더 열기 오류", f"결과 폴더를 여는 중 오류가 발생했습니다:\n{exc}")
 
     def _toggle_appearance_mode(self) -> None:
         mode = "Dark" if self.theme_switch.get() == 1 else "Light"
@@ -523,6 +609,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.selected_template_path = None
         self.detected_placeholders = []
+        self.open_output_btn.configure(state="normal")
         self._update_template_status_ui()
         self._refresh_reference_list()
         self._refresh_persona_list()
@@ -871,6 +958,9 @@ class AIDocAutomationApp(ctk.CTk):
         )
 
     def _on_execute_document_generation(self) -> None:
+        if self._is_generating:
+            return
+
         if self.current_project is None:
             warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
             messagebox.showwarning("프로젝트 미연결", warning_msg)
@@ -878,6 +968,12 @@ class AIDocAutomationApp(ctk.CTk):
             return
 
         mode = self.mode_var.get()
+        if mode == "모드 2" and self.selected_template_path is None:
+            warning_msg = "모드 2에서는 먼저 [양식 파일 선택] 버튼으로 .docx 또는 .pptx 양식을 선택해주세요."
+            messagebox.showwarning("양식 미선택", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
         final_prompt = self.prompt_textbox.get("1.0", "end")
         reference_dir = self.current_project.subfolders["01_참고자료"]
         reference_files = list_reference_files(reference_dir)
@@ -900,24 +996,55 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"경고: {exc}")
             return
 
-        ref_paths_text = (
-            ", ".join(str(p) for p in payload.reference_files)
-            if payload.reference_files
-            else "없음"
-        )
-        self._append_log("========== [문서 생성 실행 준비 완료] ==========")
-        self._append_log(f"• 작성 방식: {payload.mode}")
-        self._append_log(f"• 출력 형식: {payload.output_format}")
-        if payload.template_path is not None:
-            self._append_log(f"• 대상 양식 파일: {payload.template_path}")
-            self._append_log(f"• 채울 항목 ({len(payload.placeholders)}개): {', '.join(payload.placeholders)}")
-        self._append_log(f"• 저장 대상 폴더: {payload.output_dir}")
-        self._append_log(f"• 연결된 참고자료 경로 ({len(payload.reference_files)}개): {ref_paths_text}")
+        api_key = self.api_key_entry.get().strip()
+        self._is_generating = True
+        self.execute_btn.configure(state="disabled", text="AI 생성 중...")
         self._append_log(
-            f"• 결합된 AI 전달용 전체 프롬프트 길이: {len(payload.full_prompt):,}자 "
-            f"(참고자료 본문 {len(payload.parsed_reference_text):,}자 포함)"
+            f"Gemini API 호출을 시작합니다... (모드: {payload.mode}, 형식: {payload.output_format})"
         )
-        self._append_log("================================================")
+
+        worker = threading.Thread(
+            target=self._run_generation_worker,
+            args=(payload, api_key),
+            daemon=True,
+        )
+        worker.start()
+
+    def _run_generation_worker(self, payload: object, api_key: str) -> None:
+        try:
+            ai_data = generate_document_json(
+                full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
+                mode=payload.mode,  # type: ignore[attr-defined]
+                api_key=api_key,
+                placeholders=payload.placeholders,  # type: ignore[attr-defined]
+            )
+            saved_path = generate_document_file(
+                data=ai_data,
+                output_format=payload.output_format,  # type: ignore[attr-defined]
+                output_dir=payload.output_dir,  # type: ignore[attr-defined]
+                mode=payload.mode,  # type: ignore[attr-defined]
+                template_path=payload.template_path,  # type: ignore[attr-defined]
+            )
+            self.after(0, lambda p=saved_path: self._on_generation_success(p))
+        except Exception as exc:
+            err_msg = str(exc) or exc.__class__.__name__
+            self.after(0, lambda msg=err_msg: self._on_generation_error(msg))
+
+    def _on_generation_success(self, saved_path: Path) -> None:
+        self._is_generating = False
+        self.execute_btn.configure(state="normal", text="문서 생성 실행")
+        self.open_output_btn.configure(state="normal")
+        self._append_log(f"문서 생성 완료! 저장 경로: {saved_path}")
+        messagebox.showinfo(
+            "문서 생성 완료",
+            f"문서가 성공적으로 생성되었습니다.\n\n저장 경로:\n{saved_path}",
+        )
+
+    def _on_generation_error(self, error_message: str) -> None:
+        self._is_generating = False
+        self.execute_btn.configure(state="normal", text="문서 생성 실행")
+        self._append_log(f"오류: 문서 생성 실패 - {error_message}")
+        messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
 
         messagebox.showinfo(
             "프롬프트 확정 완료",
