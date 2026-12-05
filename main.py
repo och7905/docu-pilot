@@ -1511,17 +1511,19 @@ class AIDocAutomationApp(ctk.CTk):
 
         site_name = self.web_ai_site_var.get()
         site_url = WEB_AI_SITES.get(site_name, "https://gemini.google.com/")
-        webbrowser.open(site_url)
 
         guide_msg = (
-            "프롬프트가 복사되었습니다! 열린 AI 창에 Ctrl+V로 붙여넣고, "
-            "AI의 답변을 복사한 뒤 아래 칸에 붙여넣으세요."
+            "프롬프트가 클립보드에 복사되었습니다.\n"
+            "[확인]을 누르면 AI 웹사이트가 열립니다. 입력창에 Ctrl+V로 붙여넣고, "
+            "AI의 답변을 복사한 뒤 프로그램으로 돌아와 아래 칸에 붙여넣어 주세요."
         )
+        messagebox.showinfo("프롬프트 복사 완료", guide_msg)
+        webbrowser.open(site_url)
+
         self._append_log(
             f"[웹 AI 연동 STEP 1] 전체 프롬프트({len(clipboard_prompt):,}자)를 클립보드에 복사하고 "
             f"'{site_name}'을(를) 열었습니다."
         )
-        messagebox.showinfo("프롬프트 복사 완료", guide_msg)
 
     def _on_paste_from_clipboard(self) -> None:
         try:
