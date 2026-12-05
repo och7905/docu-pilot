@@ -22,6 +22,13 @@ from ai_generator import (
     parse_ai_json_response,
     save_api_key_to_env,
 )
+from config_manager import (
+    AppConfig,
+    get_saved_provider_key,
+    load_config,
+    save_config,
+    set_saved_provider_key,
+)
 from doc_writer import generate_document_file
 from document_parser import ReferenceParseResult, parse_reference_folder
 from file_manager import (
@@ -82,7 +89,13 @@ class AIDocAutomationApp(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
 
-        ctk.set_appearance_mode("Light")
+        self.app_config: AppConfig = load_config()
+        initial_appearance = (
+            self.app_config.appearance_mode
+            if self.app_config.appearance_mode in ("Light", "Dark")
+            else "Light"
+        )
+        ctk.set_appearance_mode(initial_appearance)
         ctk.set_default_color_theme("blue")
 
         self.font_family = _get_ui_font_family()
@@ -96,13 +109,31 @@ class AIDocAutomationApp(ctk.CTk):
         self.mode_var = ctk.StringVar(value="모드 1")
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
-        self.exec_mode_var = ctk.StringVar(value=EXECUTION_MODES[0])
-        self.web_ai_site_var = ctk.StringVar(value="Gemini 웹")
-        self.api_provider_var = ctk.StringVar(value="Gemini")
 
-        self.title("AI 문서 자동화 도우미 (웹 AI 브릿지 지원)")
-        self.geometry("1040x860")
-        self.minsize(940, 760)
+        initial_exec_mode = (
+            self.app_config.exec_mode
+            if self.app_config.exec_mode in EXECUTION_MODES
+            else EXECUTION_MODES[0]
+        )
+        initial_site = (
+            self.app_config.web_ai_site
+            if self.app_config.web_ai_site in WEB_AI_SITES
+            else "Gemini 웹"
+        )
+        initial_provider = (
+            self.app_config.api_provider
+            if self.app_config.api_provider in API_PROVIDERS
+            else "Gemini"
+        )
+
+        self.exec_mode_var = ctk.StringVar(value=initial_exec_mode)
+        self.web_ai_site_var = ctk.StringVar(value=initial_site)
+        self.api_provider_var = ctk.StringVar(value=initial_provider)
+        self.save_api_key_var = ctk.BooleanVar(value=self.app_config.save_api_key)
+
+        self.title("DocuPilot - AI 문서 자동화 도우미")
+        self.geometry("1040x880")
+        self.minsize(940, 780)
 
         self.grid_columnconfigure(0, weight=4, uniform="col")
         self.grid_columnconfigure(1, weight=6, uniform="col")
@@ -114,11 +145,19 @@ class AIDocAutomationApp(ctk.CTk):
         self._build_right_column()
         self._build_log_section()
 
+        if initial_appearance == "Dark":
+            self.theme_switch.select()
+
         self.bind("<FocusIn>", self._on_window_focus_in)
+        self.protocol("WM_DELETE_WINDOW", self._on_app_close)
 
         desktop_path = get_desktop_path()
         self._append_log(f"프로그램이 준비되었습니다. (기본 바탕화면 경로: {desktop_path})")
         self._append_log("기본 모드: '웹 AI 연동' (API 키 없이 무료/구독 웹 AI로 문서를 생성할 수 있습니다)")
+
+        self._restore_saved_state()
+        if not self.app_config.first_run_completed:
+            self.after(300, self._show_first_run_guide)
 
     def _font(self, size: int = 13, weight: str = "normal") -> ctk.CTkFont:
         return ctk.CTkFont(family=self.font_family, size=size, weight=weight)
@@ -138,6 +177,18 @@ class AIDocAutomationApp(ctk.CTk):
 
         right_controls = ctk.CTkFrame(header, fg_color="transparent")
         right_controls.grid(row=0, column=1, sticky="e")
+
+        self.guide_btn = ctk.CTkButton(
+            right_controls,
+            text="사용법 안내",
+            width=95,
+            height=30,
+            font=self._font(size=12, weight="bold"),
+            fg_color=("#1f6aa5", "#1f6aa5"),
+            hover_color=("#144870", "#144870"),
+            command=self._show_beginner_guide,
+        )
+        self.guide_btn.pack(side="left", padx=(0, 8))
 
         self.api_toggle_btn = ctk.CTkButton(
             right_controls,
@@ -208,7 +259,16 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             command=self._on_save_api_key,
         )
-        self.save_api_btn.grid(row=0, column=4, padx=(0, 14), pady=8, sticky="e")
+        self.save_api_btn.grid(row=0, column=4, padx=(0, 8), pady=8, sticky="e")
+
+        self.drawer_save_key_chk = ctk.CTkCheckBox(
+            self.api_drawer,
+            text="API 키 자동 저장",
+            variable=self.save_api_key_var,
+            font=self._font(size=11),
+            command=self._persist_current_config,
+        )
+        self.drawer_save_key_chk.grid(row=0, column=5, padx=(0, 14), pady=8, sticky="e")
 
     def _toggle_api_drawer(self) -> None:
         self._api_drawer_open = not self._api_drawer_open
@@ -662,13 +722,18 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.direct_api_key_entry = ctk.CTkEntry(
             self.direct_exec_panel,
-            placeholder_text="API 키 입력 (.env 자동 로드)",
+            placeholder_text="API 키 입력 (.env / config.json 자동 로드)",
             height=30,
             show="*",
             font=self._font(size=12),
         )
-        if saved_key := load_saved_api_key(provider="Gemini"):
-            self.direct_api_key_entry.insert(0, saved_key)
+        self.direct_save_key_chk = ctk.CTkCheckBox(
+            self.direct_exec_panel,
+            text="API 키 저장",
+            variable=self.save_api_key_var,
+            font=self._font(size=11),
+            command=self._persist_current_config,
+        )
 
         self.direct_open_output_btn = ctk.CTkButton(
             self.direct_exec_panel,
@@ -699,16 +764,38 @@ class AIDocAutomationApp(ctk.CTk):
         card.grid(row=3, column=0, columnspan=2, padx=20, pady=(4, 14), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
+        progress_row = ctk.CTkFrame(card, fg_color="transparent")
+        progress_row.grid(row=0, column=0, padx=14, pady=(8, 4), sticky="ew")
+        progress_row.grid_columnconfigure(1, weight=1)
+
         ctk.CTkLabel(
-            card,
-            text="작업 로그 및 상태",
+            progress_row,
+            text="작업 로그 및 진행 상태",
             font=self._font(size=13, weight="bold"),
             anchor="w",
-        ).grid(row=0, column=0, padx=14, pady=(8, 4), sticky="w")
+        ).grid(row=0, column=0, padx=(0, 14), sticky="w")
+
+        self.progress_label = ctk.CTkLabel(
+            progress_row,
+            text="대기 중",
+            font=self._font(size=12, weight="bold"),
+            text_color=("gray40", "gray70"),
+            anchor="e",
+        )
+        self.progress_label.grid(row=0, column=1, padx=(0, 10), sticky="e")
+
+        self.progress_bar = ctk.CTkProgressBar(
+            progress_row,
+            width=220,
+            height=12,
+            mode="indeterminate",
+        )
+        self.progress_bar.set(0)
+        self.progress_bar.grid(row=0, column=2, sticky="e")
 
         self.log_textbox = ctk.CTkTextbox(
             card,
-            height=105,
+            height=100,
             font=self._font(size=12),
             corner_radius=8,
             wrap="word",
@@ -746,6 +833,7 @@ class AIDocAutomationApp(ctk.CTk):
             self.api_model_entry,
             self.direct_api_key_label,
             self.direct_api_key_entry,
+            self.direct_save_key_chk,
             self.direct_open_output_btn,
             self.execute_btn,
         ):
@@ -766,9 +854,10 @@ class AIDocAutomationApp(ctk.CTk):
             self.api_model_entry.grid(row=1, column=1, padx=(0, 10), pady=(0, 6), sticky="ew")
             self.direct_api_key_label.grid(row=2, column=0, padx=(10, 8), pady=(0, 8), sticky="w")
             self.direct_api_key_entry.grid(row=2, column=1, padx=(0, 10), pady=(0, 8), sticky="ew")
-            self.direct_open_output_btn.grid(row=3, column=0, padx=(10, 8), pady=(0, 10), sticky="w")
+            self.direct_save_key_chk.grid(row=3, column=1, padx=(0, 10), pady=(0, 8), sticky="w")
+            self.direct_open_output_btn.grid(row=4, column=0, padx=(10, 8), pady=(0, 10), sticky="w")
             self.execute_btn.configure(text="API로 바로 문서 생성하기")
-            self.execute_btn.grid(row=3, column=1, padx=(0, 10), pady=(0, 10), sticky="ew")
+            self.execute_btn.grid(row=4, column=1, padx=(0, 10), pady=(0, 10), sticky="ew")
 
     def _copy_to_clipboard(self, text: str) -> None:
         try:
@@ -819,9 +908,144 @@ class AIDocAutomationApp(ctk.CTk):
         except OSError as exc:
             messagebox.showerror("폴더 열기 오류", f"결과 폴더를 여는 중 오류가 발생했습니다:\n{exc}")
 
+    def _set_progress(self, status_text: str, active: bool) -> None:
+        self.progress_label.configure(
+            text=status_text,
+            text_color=("#1f6aa5", "#5dade2") if active else ("gray40", "gray70"),
+        )
+        if active:
+            self.progress_bar.start()
+        else:
+            self.progress_bar.stop()
+            self.progress_bar.set(1.0 if "완료" in status_text else 0.0)
+        self.update_idletasks()
+
+    def _restore_saved_state(self) -> None:
+        provider = self.api_provider_var.get()
+        saved_model = self.app_config.api_model.strip() or get_default_model_for_provider(provider)
+        self.api_model_entry.delete(0, "end")
+        self.api_model_entry.insert(0, saved_model)
+
+        saved_ollama = self.app_config.ollama_model.strip() or DEFAULT_OLLAMA_MODEL
+        self.ollama_model_entry.delete(0, "end")
+        self.ollama_model_entry.insert(0, saved_ollama)
+
+        restored_key = ""
+        if self.app_config.save_api_key:
+            restored_key = get_saved_provider_key(self.app_config, provider)
+        if not restored_key:
+            restored_key = load_saved_api_key(provider=provider)
+        if restored_key:
+            self.api_key_entry.delete(0, "end")
+            self.api_key_entry.insert(0, restored_key)
+            self.direct_api_key_entry.delete(0, "end")
+            self.direct_api_key_entry.insert(0, restored_key)
+
+        last_path_str = self.app_config.last_project_path.strip()
+        if last_path_str:
+            last_path = Path(last_path_str)
+            if last_path.exists() and last_path.is_dir():
+                try:
+                    result = create_or_connect_project(last_path.name, base_dir=last_path.parent)
+                    self.current_project = result
+                    self.project_entry.delete(0, "end")
+                    self.project_entry.insert(0, result.project_name)
+                    self.project_status_label.configure(
+                        text=f"연결된 프로젝트: {result.root_path}",
+                        text_color=("#1f6aa5", "#5dade2"),
+                    )
+                    self.web_open_output_btn.configure(state="normal")
+                    self.direct_open_output_btn.configure(state="normal")
+                    self._refresh_reference_list()
+                    self._refresh_persona_list(silent=True)
+                    self._append_log(f"이전 작업 폴더에 자동 연결되었습니다: {result.root_path}")
+                except Exception:
+                    pass
+
+    def _persist_current_config(self) -> None:
+        provider = self.api_provider_var.get()
+        self.app_config.exec_mode = self.exec_mode_var.get()
+        self.app_config.web_ai_site = self.web_ai_site_var.get()
+        self.app_config.api_provider = provider
+        self.app_config.api_model = (
+            self.api_model_entry.get().strip() or get_default_model_for_provider(provider)
+        )
+        self.app_config.ollama_model = self.ollama_model_entry.get().strip() or DEFAULT_OLLAMA_MODEL
+        self.app_config.save_api_key = bool(self.save_api_key_var.get())
+        self.app_config.appearance_mode = "Dark" if self.theme_switch.get() == 1 else "Light"
+        if self.current_project is not None:
+            self.app_config.last_project_path = str(self.current_project.root_path)
+
+        if self.app_config.save_api_key:
+            current_key = self.direct_api_key_entry.get().strip() or self.api_key_entry.get().strip()
+            if current_key:
+                set_saved_provider_key(self.app_config, provider, current_key)
+        else:
+            self.app_config.api_keys_b64.clear()
+
+        try:
+            save_config(self.app_config)
+        except OSError:
+            pass
+
+    def _on_app_close(self) -> None:
+        self._persist_current_config()
+        self.destroy()
+
+    def _show_first_run_guide(self) -> None:
+        self.app_config.first_run_completed = True
+        self._persist_current_config()
+        self._show_beginner_guide()
+
+    def _show_beginner_guide(self) -> None:
+        guide_win = ctk.CTkToplevel(self)
+        guide_win.title("10초 사용법 안내")
+        guide_win.geometry("500x360")
+        guide_win.resizable(False, False)
+        guide_win.transient(self)
+        guide_win.grab_set()
+
+        container = ctk.CTkFrame(guide_win, corner_radius=12)
+        container.pack(fill="both", expand=True, padx=16, pady=16)
+
+        ctk.CTkLabel(
+            container,
+            text="DocuPilot 10초 사용 가이드",
+            font=self._font(size=18, weight="bold"),
+        ).pack(anchor="w", padx=18, pady=(16, 8))
+
+        steps_text = (
+            "1. 폴더 생성\n"
+            "   좌측 상단에 프로젝트 이름을 적고 [작업 폴더 생성]을 누르세요.\n"
+            "   바탕화면에 필요한 4개 폴더가 자동으로 만들어집니다.\n\n"
+            "2. 참고자료 넣기\n"
+            "   좌측 하단 [참고자료 파일 선택] 버튼으로 PDF, Word, PPT,\n"
+            "   텍스트 파일을 추가하세요.\n\n"
+            "3. AI 버튼 클릭\n"
+            "   우측에서 문서 주제와 페르소나를 고른 뒤,\n"
+            "   [1. 전체 프롬프트 복사 & AI 웹사이트 열기] -> 답변 붙여넣기 ->\n"
+            "   [2. AI 답변으로 실제 문서 생성하기]를 누르면 완성됩니다!"
+        )
+        ctk.CTkLabel(
+            container,
+            text=steps_text,
+            font=self._font(size=13),
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", padx=18, pady=(0, 14))
+
+        ctk.CTkButton(
+            container,
+            text="확인 (시작하기)",
+            height=36,
+            font=self._font(size=13, weight="bold"),
+            command=guide_win.destroy,
+        ).pack(padx=18, pady=(0, 14), fill="x")
+
     def _toggle_appearance_mode(self) -> None:
         mode = "Dark" if self.theme_switch.get() == 1 else "Light"
         ctk.set_appearance_mode(mode)
+        self._persist_current_config()
 
     def _append_log(self, message: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -874,6 +1098,7 @@ class AIDocAutomationApp(ctk.CTk):
         self._update_template_status_ui()
         self._refresh_reference_list()
         self._refresh_persona_list()
+        self._persist_current_config()
 
     def _on_mode_changed(self) -> None:
         is_template_mode = self.mode_var.get() == "모드 2"
@@ -1100,6 +1325,7 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"오류: 페르소나 파일 열기 실패 ({exc})")
 
     def _parse_and_log_references(self, reference_dir: Path) -> ReferenceParseResult:
+        self._set_progress("1/3 참고자료 읽는 중...", active=True)
         parse_res = parse_reference_folder(reference_dir)
         success_items = [
             f"{info.file_name} ({info.char_count:,}자)"
@@ -1116,6 +1342,7 @@ class AIDocAutomationApp(ctk.CTk):
         for failed in parse_res.failed_files:
             self._append_log(f"파싱 실패 ({failed.file_name}): {failed.error}")
 
+        self._set_progress("대기 중", active=False)
         return parse_res
 
     def _on_generate_prompt(self) -> bool:
@@ -1211,16 +1438,24 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _prepare_current_payload(self) -> object | None:
         if self.current_project is None:
-            warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
-            messagebox.showwarning("프로젝트 미연결", warning_msg)
-            self._append_log(f"안내: {warning_msg}")
+            warning_msg = "먼저 좌측 상단에서 프로젝트 이름을 입력하고 [작업 폴더 생성] 버튼을 눌러주세요."
+            messagebox.showwarning("1단계 필요: 프로젝트 폴더 생성", warning_msg)
+            return None
+
+        reference_dir = self.current_project.subfolders["01_참고자료"]
+        reference_files = list_reference_files(reference_dir)
+        if not reference_files:
+            warning_msg = (
+                "'01_참고자료' 폴더가 비어 있습니다.\n"
+                "먼저 좌측 [참고자료 파일 선택] 버튼으로 참고할 문서를 추가해주세요."
+            )
+            messagebox.showwarning("2단계 필요: 참고자료 추가", warning_msg)
             return None
 
         mode = self.mode_var.get()
         if mode == "모드 2" and self.selected_template_path is None:
             warning_msg = "모드 2에서는 먼저 [양식 파일 선택] 버튼으로 .docx 또는 .pptx 양식을 선택해주세요."
             messagebox.showwarning("양식 미선택", warning_msg)
-            self._append_log(f"안내: {warning_msg}")
             return None
 
         if not self.prompt_textbox.get("1.0", "end").strip():
@@ -1228,8 +1463,6 @@ class AIDocAutomationApp(ctk.CTk):
                 return None
 
         final_prompt = self.prompt_textbox.get("1.0", "end")
-        reference_dir = self.current_project.subfolders["01_참고자료"]
-        reference_files = list_reference_files(reference_dir)
         output_dir = self.current_project.subfolders["02_작성할_문서"]
         parse_res = self._parse_and_log_references(reference_dir)
 
@@ -1246,7 +1479,6 @@ class AIDocAutomationApp(ctk.CTk):
             )
         except ValueError as exc:
             messagebox.showwarning("프롬프트 확인", str(exc))
-            self._append_log(f"경고: {exc}")
             return None
 
     def _on_web_bridge_step1(self) -> None:
@@ -1346,7 +1578,9 @@ class AIDocAutomationApp(ctk.CTk):
 
         self._is_generating = True
         self.execute_btn.configure(state="disabled", text="AI 생성 중...")
+        self._set_progress("2/3 AI 문서 생성 중...", active=True)
         self._append_log(f"문서 생성을 시작합니다... ({exec_mode})")
+        self._persist_current_config()
 
         worker = threading.Thread(
             target=self._run_generation_worker,
@@ -1408,6 +1642,7 @@ class AIDocAutomationApp(ctk.CTk):
     def _on_generation_success(self, saved_path: Path) -> None:
         self._is_generating = False
         self._reset_execute_button_label()
+        self._set_progress("3/3 파일 저장 완료!", active=False)
         self.web_open_output_btn.configure(state="normal")
         self.direct_open_output_btn.configure(state="normal")
         self._append_log(f"문서 생성 완료! 저장 경로: {saved_path}")
@@ -1419,6 +1654,7 @@ class AIDocAutomationApp(ctk.CTk):
     def _on_generation_error(self, error_message: str) -> None:
         self._is_generating = False
         self._reset_execute_button_label()
+        self._set_progress("오류 발생 (대기 중)", active=False)
         self._append_log(f"오류: 문서 생성 실패 - {error_message}")
         messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
 
