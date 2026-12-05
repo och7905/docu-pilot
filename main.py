@@ -48,7 +48,7 @@ from prompt_builder import (
     prepare_execution_payload,
     read_persona_content,
 )
-from template_parser import extract_placeholders
+from template_parser import TemplateAnalysisResult, analyze_template
 
 EXECUTION_MODES: tuple[str, ...] = (
     "웹 AI 연동 (무료/구독 계정 사용 - 추천)",
@@ -103,6 +103,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.persona_map: dict[str, Path] = {}
         self.selected_template_path: Path | None = None
         self.detected_placeholders: list[str] = []
+        self.template_analysis: TemplateAnalysisResult | None = None
         self._is_generating = False
         self._api_drawer_open = False
 
@@ -1093,6 +1094,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.selected_template_path = None
         self.detected_placeholders = []
+        self.template_analysis = None
         self.web_open_output_btn.configure(state="normal")
         self.direct_open_output_btn.configure(state="normal")
         self._update_template_status_ui()
@@ -1118,12 +1120,16 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=("#1f6aa5", "#5dade2"),
         )
         if self.detected_placeholders:
+            if self.template_analysis and self.template_analysis.scan_mode == "auto_table":
+                prefix = "감지된 입력 항목 (표 빈칸 자동 인식)"
+            else:
+                prefix = "감지된 입력 항목 ({{태그}})"
             self.template_tags_label.configure(
-                text=f"감지된 입력 항목: {', '.join(self.detected_placeholders)}"
+                text=f"{prefix}: {', '.join(self.detected_placeholders)}"
             )
         else:
             self.template_tags_label.configure(
-                text="감지된 입력 항목: 없음 ({{태그}}가 포함된 양식을 사용해주세요)"
+                text="감지된 입력 항목: 없음 ({{태그}} 또는 비어 있는 표 입력칸이 필요합니다)"
             )
 
     def _on_select_template_file(self) -> None:
@@ -1147,14 +1153,15 @@ class AIDocAutomationApp(ctk.CTk):
         template_dir = self.current_project.subfolders["03_양식_템플릿"]
         try:
             copied_template = copy_template_file(selected_path, template_dir)
-            placeholders = extract_placeholders(copied_template)
+            analysis = analyze_template(copied_template)
         except (FileNotFoundError, ValueError, ImportError, OSError) as exc:
             messagebox.showerror("양식 파일 처리 오류", str(exc))
             self._append_log(f"오류: 양식 파일 처리 실패 ({exc})")
             return
 
         self.selected_template_path = copied_template
-        self.detected_placeholders = placeholders
+        self.template_analysis = analysis
+        self.detected_placeholders = list(analysis.fields)
 
         if copied_template.suffix.lower() == ".docx":
             self.output_format_var.set("Word (.docx)")
@@ -1163,13 +1170,22 @@ class AIDocAutomationApp(ctk.CTk):
 
         self._update_template_status_ui()
         self._append_log(f"양식 파일이 '03_양식_템플릿'에 준비되었습니다: {copied_template.name}")
-        if placeholders:
-            self._append_log(f"감지된 {{태그}} 항목 ({len(placeholders)}개): {', '.join(placeholders)}")
+        if analysis.fields:
+            if analysis.scan_mode == "auto_table":
+                self._append_log(
+                    f"감지된 입력 항목 (표 빈칸 자동 인식, {len(analysis.fields)}개): "
+                    f"{', '.join(analysis.fields)}"
+                )
+            else:
+                self._append_log(
+                    f"감지된 {{태그}} 항목 ({len(analysis.fields)}개): {', '.join(analysis.fields)}"
+                )
         else:
-            self._append_log("경고: 선택한 양식에서 {{태그}} 형식의 항목을 찾지 못했습니다.")
+            self._append_log("경고: 선택한 양식에서 {{태그}} 및 채울 수 있는 표의 빈칸을 찾지 못했습니다.")
             messagebox.showwarning(
-                "태그 미감지",
-                "선택한 양식 파일에서 {{항목명}} 형태의 태그를 찾지 못했습니다.\n양식 파일 내용을 확인해주세요.",
+                "입력 항목 미감지",
+                "선택한 양식 파일에서 {{항목명}} 태그와 채울 수 있는 표의 빈칸을 모두 찾지 못했습니다.\n"
+                "양식 파일에 표 빈칸이나 {{태그}}가 포함되어 있는지 확인해주세요.",
             )
 
     def _on_select_reference_files(self) -> None:
@@ -1541,12 +1557,16 @@ class AIDocAutomationApp(ctk.CTk):
                 mode=mode,
                 placeholders=self.detected_placeholders if mode == "모드 2" else None,
             )
+            scan_mode = self.template_analysis.scan_mode if self.template_analysis else "tag"
+            cell_mappings = self.template_analysis.cell_mappings if self.template_analysis else {}
             saved_path = generate_document_file(
                 data=ai_data,
                 output_format=self.output_format_var.get(),
                 output_dir=self.current_project.subfolders["02_작성할_문서"],
                 mode=mode,
                 template_path=self.selected_template_path if mode == "모드 2" else None,
+                scan_mode=scan_mode if mode == "모드 2" else "tag",
+                cell_mappings=cell_mappings if mode == "모드 2" else None,
             )
         except Exception as exc:
             err_msg = str(exc) or exc.__class__.__name__
@@ -1618,12 +1638,16 @@ class AIDocAutomationApp(ctk.CTk):
                     provider=api_provider,
                 )
 
+            scan_mode = self.template_analysis.scan_mode if self.template_analysis else "tag"
+            cell_mappings = self.template_analysis.cell_mappings if self.template_analysis else {}
             saved_path = generate_document_file(
                 data=ai_data,
                 output_format=payload.output_format,  # type: ignore[attr-defined]
                 output_dir=payload.output_dir,  # type: ignore[attr-defined]
                 mode=payload.mode,  # type: ignore[attr-defined]
                 template_path=payload.template_path,  # type: ignore[attr-defined]
+                scan_mode=scan_mode if payload.mode == "모드 2" else "tag",  # type: ignore[attr-defined]
+                cell_mappings=cell_mappings if payload.mode == "모드 2" else None,  # type: ignore[attr-defined]
             )
             self.after(0, lambda p=saved_path: self._on_generation_success(p))
         except Exception as exc:
