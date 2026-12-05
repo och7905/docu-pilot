@@ -12,6 +12,7 @@ import customtkinter as ctk
 from file_manager import (
     ProjectSetupResult,
     copy_reference_files,
+    copy_template_file,
     create_or_connect_project,
     delete_reference_file,
     get_desktop_path,
@@ -19,11 +20,13 @@ from file_manager import (
 )
 from prompt_builder import (
     build_prompt,
+    build_template_fill_prompt,
     list_persona_files,
     open_file_in_default_editor,
     prepare_execution_payload,
     read_persona_content,
 )
+from template_parser import extract_placeholders
 
 
 def _get_ui_font_family() -> str:
@@ -56,13 +59,16 @@ class AIDocAutomationApp(ctk.CTk):
         self.font_family = _get_ui_font_family()
         self.current_project: ProjectSetupResult | None = None
         self.persona_map: dict[str, Path] = {}
+        self.selected_template_path: Path | None = None
+        self.detected_placeholders: list[str] = []
 
+        self.mode_var = ctk.StringVar(value="모드 1")
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
 
-        self.title("AI 문서 자동화 도우미 (2단계 프로토타입)")
-        self.geometry("950x750")
-        self.minsize(880, 680)
+        self.title("AI 문서 자동화 도우미 (양식 채우기 확장)")
+        self.geometry("980x790")
+        self.minsize(900, 720)
 
         self.grid_columnconfigure(0, weight=4, uniform="col")
         self.grid_columnconfigure(1, weight=6, uniform="col")
@@ -208,11 +214,80 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, padx=14, pady=(12, 8), sticky="w")
+        section_title.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="w")
+
+        # 작성 방식 선택 (모드 1 / 모드 2)
+        mode_frame = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray94", "gray20"))
+        mode_frame.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
+        mode_frame.grid_columnconfigure(0, weight=1)
+
+        mode_title = ctk.CTkLabel(
+            mode_frame,
+            text="작성 방식 선택",
+            font=self._font(size=12, weight="bold"),
+            anchor="w",
+        )
+        mode_title.grid(row=0, column=0, padx=10, pady=(6, 2), sticky="w")
+
+        mode1_radio = ctk.CTkRadioButton(
+            mode_frame,
+            text="모드 1: 자유 생성 (페르소나 기반 새 문서 작성)",
+            variable=self.mode_var,
+            value="모드 1",
+            font=self._font(size=12),
+            command=self._on_mode_changed,
+        )
+        mode1_radio.grid(row=1, column=0, padx=10, pady=2, sticky="w")
+
+        mode2_radio = ctk.CTkRadioButton(
+            mode_frame,
+            text="모드 2: 양식 채우기 (기존 .docx / .pptx 양식의 {{태그}}에 내용 채우기)",
+            variable=self.mode_var,
+            value="모드 2",
+            font=self._font(size=12),
+            command=self._on_mode_changed,
+        )
+        mode2_radio.grid(row=2, column=0, padx=10, pady=(2, 8), sticky="w")
+
+        # 양식 파일 선택 및 감지된 {{태그}} 표시 영역 (모드 2 활성화)
+        template_frame = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray95", "gray18"))
+        template_frame.grid(row=2, column=0, padx=14, pady=(0, 8), sticky="ew")
+        template_frame.grid_columnconfigure(1, weight=1)
+
+        self.select_template_btn = ctk.CTkButton(
+            template_frame,
+            text="양식 파일 선택",
+            width=120,
+            height=30,
+            font=self._font(size=12, weight="bold"),
+            state="disabled",
+            command=self._on_select_template_file,
+        )
+        self.select_template_btn.grid(row=0, column=0, padx=(10, 8), pady=(8, 4), sticky="w")
+
+        self.template_name_label = ctk.CTkLabel(
+            template_frame,
+            text="선택된 양식: 없음 (모드 2 선택 시 활성화)",
+            font=self._font(size=12),
+            text_color=("gray40", "gray70"),
+            anchor="w",
+        )
+        self.template_name_label.grid(row=0, column=1, padx=(0, 10), pady=(8, 4), sticky="ew")
+
+        self.template_tags_label = ctk.CTkLabel(
+            template_frame,
+            text="감지된 입력 항목: -",
+            font=self._font(size=11),
+            text_color=("gray45", "gray65"),
+            anchor="w",
+            wraplength=500,
+            justify="left",
+        )
+        self.template_tags_label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 8), sticky="ew")
 
         # 출력 문서 형식 선택
         format_row = ctk.CTkFrame(card, fg_color="transparent")
-        format_row.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
+        format_row.grid(row=3, column=0, padx=14, pady=(0, 6), sticky="ew")
 
         format_label = ctk.CTkLabel(
             format_row,
@@ -246,17 +321,17 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12, weight="bold"),
             anchor="w",
         )
-        persona_label.grid(row=2, column=0, padx=14, pady=(2, 4), sticky="w")
+        persona_label.grid(row=4, column=0, padx=14, pady=(2, 4), sticky="w")
 
         persona_row = ctk.CTkFrame(card, fg_color="transparent")
-        persona_row.grid(row=3, column=0, padx=14, pady=(0, 8), sticky="ew")
+        persona_row.grid(row=5, column=0, padx=14, pady=(0, 8), sticky="ew")
         persona_row.grid_columnconfigure(0, weight=1)
 
         self.persona_dropdown = ctk.CTkOptionMenu(
             persona_row,
             variable=self.persona_var,
             values=["프로젝트를 먼저 연결하세요"],
-            height=34,
+            height=32,
             font=self._font(size=12),
             state="disabled",
         )
@@ -266,7 +341,7 @@ class AIDocAutomationApp(ctk.CTk):
             persona_row,
             text="새로고침",
             width=72,
-            height=34,
+            height=32,
             font=self._font(size=12),
             fg_color=("gray75", "gray30"),
             text_color=("gray10", "gray90"),
@@ -279,7 +354,7 @@ class AIDocAutomationApp(ctk.CTk):
             persona_row,
             text="페르소나 파일 직접 열기/수정",
             width=165,
-            height=34,
+            height=32,
             font=self._font(size=12, weight="bold"),
             command=self._on_open_persona_file,
         )
@@ -292,7 +367,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12, weight="bold"),
             anchor="w",
         )
-        topic_label.grid(row=4, column=0, padx=14, pady=(2, 2), sticky="w")
+        topic_label.grid(row=6, column=0, padx=14, pady=(2, 2), sticky="w")
 
         topic_hint = ctk.CTkLabel(
             card,
@@ -301,16 +376,16 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=("gray45", "gray65"),
             anchor="w",
         )
-        topic_hint.grid(row=5, column=0, padx=14, pady=(0, 4), sticky="w")
+        topic_hint.grid(row=7, column=0, padx=14, pady=(0, 4), sticky="w")
 
         self.topic_textbox = ctk.CTkTextbox(
             card,
-            height=74,
+            height=64,
             font=self._font(size=12),
             corner_radius=8,
             wrap="word",
         )
-        self.topic_textbox.grid(row=6, column=0, padx=14, pady=(0, 12), sticky="ew")
+        self.topic_textbox.grid(row=8, column=0, padx=14, pady=(0, 12), sticky="ew")
 
     def _build_prompt_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(parent, corner_radius=12)
@@ -437,14 +512,93 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(msg)
         else:
             self._append_log(f"바탕화면에 '{result.project_name}' 폴더가 생성되었습니다.")
-            self._append_log("하위 폴더(00_페르소나_설정, 01_참고자료, 02_작성할_문서)가 생성되었습니다.")
+            self._append_log(
+                "하위 폴더(00_페르소나_설정, 01_참고자료, 02_작성할_문서, 03_양식_템플릿)가 생성되었습니다."
+            )
 
         if result.created_personas:
             created_list = ", ".join(result.created_personas)
             self._append_log(f"기본 페르소나 파일이 생성되었습니다: {created_list}")
 
+        self.selected_template_path = None
+        self.detected_placeholders = []
+        self._update_template_status_ui()
         self._refresh_reference_list()
         self._refresh_persona_list()
+
+    def _on_mode_changed(self) -> None:
+        is_template_mode = self.mode_var.get() == "모드 2"
+        self.select_template_btn.configure(state="normal" if is_template_mode else "disabled")
+        self._update_template_status_ui()
+
+    def _update_template_status_ui(self) -> None:
+        is_template_mode = self.mode_var.get() == "모드 2"
+        if self.selected_template_path is None:
+            hint = "선택된 양식: 없음" if is_template_mode else "선택된 양식: 없음 (모드 2 선택 시 활성화)"
+            self.template_name_label.configure(
+                text=hint,
+                text_color=("gray40", "gray70"),
+            )
+            self.template_tags_label.configure(text="감지된 입력 항목: -")
+            return
+
+        self.template_name_label.configure(
+            text=f"선택된 양식: {self.selected_template_path.name}",
+            text_color=("#1f6aa5", "#5dade2"),
+        )
+        if self.detected_placeholders:
+            tags_preview = ", ".join(self.detected_placeholders)
+            self.template_tags_label.configure(text=f"감지된 입력 항목: {tags_preview}")
+        else:
+            self.template_tags_label.configure(
+                text="감지된 입력 항목: 없음 ({{태그}}가 포함된 양식을 사용해주세요)"
+            )
+
+    def _on_select_template_file(self) -> None:
+        if self.current_project is None:
+            warning_msg = "먼저 프로젝트 이름을 입력하고 [작업 폴더 생성]을 눌러 폴더를 연결해주세요."
+            messagebox.showwarning("프로젝트 미연결", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
+        selected_path = filedialog.askopenfilename(
+            title="양식 파일 선택 (.docx / .pptx)",
+            filetypes=[
+                ("지원 양식 파일", "*.docx *.pptx"),
+                ("Word 양식", "*.docx"),
+                ("PowerPoint 양식", "*.pptx"),
+            ],
+        )
+        if not selected_path:
+            return
+
+        template_dir = self.current_project.subfolders["03_양식_템플릿"]
+        try:
+            copied_template = copy_template_file(selected_path, template_dir)
+            placeholders = extract_placeholders(copied_template)
+        except (FileNotFoundError, ValueError, ImportError, OSError) as exc:
+            messagebox.showerror("양식 파일 처리 오류", str(exc))
+            self._append_log(f"오류: 양식 파일 처리 실패 ({exc})")
+            return
+
+        self.selected_template_path = copied_template
+        self.detected_placeholders = placeholders
+
+        if copied_template.suffix.lower() == ".docx":
+            self.output_format_var.set("Word (.docx)")
+        elif copied_template.suffix.lower() == ".pptx":
+            self.output_format_var.set("PPT (.pptx)")
+
+        self._update_template_status_ui()
+        self._append_log(f"양식 파일이 '03_양식_템플릿'에 준비되었습니다: {copied_template.name}")
+        if placeholders:
+            self._append_log(f"감지된 {{태그}} 항목 ({len(placeholders)}개): {', '.join(placeholders)}")
+        else:
+            self._append_log("경고: 선택한 양식에서 {{태그}} 형식의 항목을 찾지 못했습니다.")
+            messagebox.showwarning(
+                "태그 미감지",
+                "선택한 양식 파일에서 {{항목명}} 형태의 태그를 찾지 못했습니다.\n양식 파일 내용을 확인해주세요.",
+            )
 
     def _on_select_reference_files(self) -> None:
         if self.current_project is None:
@@ -612,17 +766,57 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"안내: {warning_msg}")
             return
 
+        mode = self.mode_var.get()
         self._refresh_persona_list(silent=True)
         selected_name = self.persona_var.get()
         persona_path = self.persona_map.get(selected_name)
+        user_topic = self.topic_textbox.get("1.0", "end")
+        reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
+
+        if mode == "모드 2":
+            if self.selected_template_path is None:
+                warning_msg = "모드 2에서는 먼저 [양식 파일 선택] 버튼으로 .docx 또는 .pptx 양식을 선택해주세요."
+                messagebox.showwarning("양식 미선택", warning_msg)
+                self._append_log(f"안내: {warning_msg}")
+                return
+
+            persona_content = ""
+            if persona_path is not None:
+                try:
+                    persona_content = read_persona_content(persona_path)
+                except OSError:
+                    persona_content = ""
+
+            try:
+                generated = build_template_fill_prompt(
+                    output_format=self.output_format_var.get(),
+                    template_name=self.selected_template_path.name,
+                    placeholders=self.detected_placeholders,
+                    user_topic=user_topic,
+                    reference_files=reference_files,
+                    persona_name=selected_name if persona_path is not None else None,
+                    persona_content=persona_content,
+                )
+            except ValueError as exc:
+                messagebox.showwarning("양식 확인", str(exc))
+                self._append_log(f"경고: {exc}")
+                return
+
+            self.prompt_textbox.delete("1.0", "end")
+            self.prompt_textbox.insert("1.0", generated)
+            self._append_log(
+                f"[모드 2] 양식 채우기 프롬프트가 생성되었습니다. "
+                f"(양식: {self.selected_template_path.name}, 항목: {len(self.detected_placeholders)}개, "
+                f"참고자료: {len(reference_files)}개)"
+            )
+            return
+
         if persona_path is None:
             messagebox.showwarning("페르소나 선택", "적용할 페르소나(.md) 파일을 선택해주세요.")
             return
 
         try:
             persona_content = read_persona_content(persona_path)
-            user_topic = self.topic_textbox.get("1.0", "end")
-            reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
             generated = build_prompt(
                 output_format=self.output_format_var.get(),
                 persona_name=selected_name,
@@ -642,7 +836,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.prompt_textbox.delete("1.0", "end")
         self.prompt_textbox.insert("1.0", generated)
         self._append_log(
-            f"프롬프트가 자동 생성되었습니다. (형식: {self.output_format_var.get()}, "
+            f"[모드 1] 프롬프트가 자동 생성되었습니다. (형식: {self.output_format_var.get()}, "
             f"페르소나: {selected_name}, 참고자료: {len(reference_files)}개)"
         )
 
@@ -653,6 +847,7 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"안내: {warning_msg}")
             return
 
+        mode = self.mode_var.get()
         final_prompt = self.prompt_textbox.get("1.0", "end")
         reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
         output_dir = self.current_project.subfolders["02_작성할_문서"]
@@ -663,6 +858,9 @@ class AIDocAutomationApp(ctk.CTk):
                 reference_files=reference_files,
                 output_format=self.output_format_var.get(),
                 output_dir=output_dir,
+                mode=mode,
+                template_path=self.selected_template_path if mode == "모드 2" else None,
+                placeholders=self.detected_placeholders if mode == "모드 2" else [],
             )
         except ValueError as exc:
             messagebox.showwarning("프롬프트 확인", str(exc))
@@ -674,12 +872,16 @@ class AIDocAutomationApp(ctk.CTk):
             if payload.reference_files
             else "없음"
         )
-        self._append_log("========== [2단계 문서 생성 실행 준비 완료] ==========")
+        self._append_log("========== [문서 생성 실행 준비 완료] ==========")
+        self._append_log(f"• 작성 방식: {payload.mode}")
         self._append_log(f"• 출력 형식: {payload.output_format}")
+        if payload.template_path is not None:
+            self._append_log(f"• 대상 양식 파일: {payload.template_path}")
+            self._append_log(f"• 채울 항목 ({len(payload.placeholders)}개): {', '.join(payload.placeholders)}")
         self._append_log(f"• 저장 대상 폴더: {payload.output_dir}")
         self._append_log(f"• 연결된 참고자료 경로 ({len(payload.reference_files)}개): {ref_paths_text}")
         self._append_log(f"• 확정된 최종 프롬프트:\n{payload.final_prompt}")
-        self._append_log("=====================================================")
+        self._append_log("================================================")
 
         messagebox.showinfo(
             "프롬프트 확정 완료",

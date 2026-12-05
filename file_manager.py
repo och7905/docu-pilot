@@ -20,7 +20,10 @@ SUBFOLDER_NAMES: tuple[str, ...] = (
     "00_페르소나_설정",
     "01_참고자료",
     "02_작성할_문서",
+    "03_양식_템플릿",
 )
+
+SUPPORTED_TEMPLATE_EXTENSIONS: tuple[str, ...] = (".docx", ".pptx")
 
 _INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -181,3 +184,26 @@ def delete_reference_file(file_path: Path) -> None:
     """참고자료 파일을 삭제한다."""
     if file_path.exists() and file_path.is_file():
         file_path.unlink()
+
+
+def copy_template_file(source_path: str | Path, template_dir: Path) -> Path:
+    """선택한 양식 파일(.docx, .pptx)을 `03_양식_템플릿` 폴더로 복사한다."""
+    src = Path(source_path)
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"양식 파일을 찾을 수 없습니다: {src}")
+
+    if src.suffix.lower() not in SUPPORTED_TEMPLATE_EXTENSIONS:
+        raise ValueError("지원하지 않는 양식 파일 형식입니다. (.docx 또는 .pptx 파일만 가능)")
+
+    template_dir.mkdir(parents=True, exist_ok=True)
+
+    # 이미 `03_양식_템플릿` 폴더 내부의 파일을 선택한 경우 중복 복사하지 않고 그대로 사용
+    try:
+        if src.resolve().parent == template_dir.resolve():
+            return src
+    except OSError:
+        pass
+
+    dest = _resolve_unique_destination(template_dir, src.name)
+    shutil.copy2(src, dest)
+    return dest

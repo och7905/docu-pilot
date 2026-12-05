@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -63,6 +64,9 @@ class DocumentExecutionPayload:
     output_dir: Path
     reference_files: list[Path]
     final_prompt: str
+    mode: str = "모드 1"
+    template_path: Path | None = None
+    placeholders: list[str] = field(default_factory=list)
 
 
 def ensure_default_personas(persona_dir: Path) -> list[str]:
@@ -154,11 +158,77 @@ def build_prompt(
     return "\n".join(prompt_sections).strip() + "\n"
 
 
+def build_template_fill_prompt(
+    output_format: str,
+    template_name: str,
+    placeholders: list[str],
+    user_topic: str,
+    reference_files: list[Path],
+    persona_name: str | None = None,
+    persona_content: str = "",
+) -> str:
+    """양식 채우기(모드 2)용 JSON 응답 구조화 프롬프트를 생성한다."""
+    if not placeholders:
+        raise ValueError("양식 파일에서 감지된 {{태그}} 항목이 없습니다. 양식을 다시 확인해주세요.")
+
+    ref_lines = (
+        "\n".join(f"- {path.name}" for path in reference_files)
+        if reference_files
+        else "- (첨부된 참고자료 없음)"
+    )
+    tag_lines = "\n".join(f"- {{{{{tag}}}}}" for tag in placeholders)
+    json_skeleton = json.dumps(
+        {tag: f"<{tag}에 들어갈 내용 작성>" for tag in placeholders},
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    sections = [
+        "[양식 채우기 요청]",
+        "제공된 참고자료를 바탕으로 아래 양식 항목({{태그}} 목록)에 들어갈 내용을 각각 작성해 줘. 반드시 JSON 형식으로만 응답해 줘.",
+        "",
+        f"- 대상 양식 파일: {template_name} ({output_format})",
+        f"- 참고 페르소나: {persona_name or '선택 안 함'}",
+        "",
+        "[채워 넣을 양식 항목 ({{태그}} 목록)]",
+        tag_lines,
+        "",
+        "[추가 주제 및 핵심 요구사항]",
+        user_topic.strip() if user_topic.strip() else "(별도 추가 요구사항 없음 - 참고자료 중심으로 작성)",
+        "",
+        "[참고자료 파일 목록 (01_참고자료)]",
+        ref_lines,
+    ]
+
+    if persona_content.strip():
+        sections.extend(
+            [
+                "",
+                "[문체 및 작성 스타일 참고 규칙]",
+                persona_content.strip(),
+            ]
+        )
+
+    sections.extend(
+        [
+            "",
+            "[필수 출력 형식 (JSON Only)]",
+            "- 설명 문구, 마크다운 코드블록(```json) 외의 불필요한 텍스트 없이 순수 JSON 객체만 출력해주세요.",
+            "- 모든 키(Key)는 아래 예시의 항목명과 정확히 일치해야 합니다.",
+            json_skeleton,
+        ]
+    )
+    return "\n".join(sections).strip() + "\n"
+
+
 def prepare_execution_payload(
     final_prompt: str,
     reference_files: list[Path],
     output_format: str,
     output_dir: Path,
+    mode: str = "모드 1",
+    template_path: Path | None = None,
+    placeholders: list[str] | None = None,
 ) -> DocumentExecutionPayload:
     """실행 직전 최종 프롬프트와 참고자료 경로를 검증하고 실행 페이로드를 생성한다."""
     cleaned_prompt = final_prompt.strip()
@@ -170,4 +240,7 @@ def prepare_execution_payload(
         output_dir=output_dir,
         reference_files=list(reference_files),
         final_prompt=cleaned_prompt,
+        mode=mode,
+        template_path=template_path,
+        placeholders=list(placeholders or []),
     )
