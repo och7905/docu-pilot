@@ -2,7 +2,7 @@
 
 참고자료(PDF, Word, PPT, TXT, MD, CSV)를 자동으로 읽고, 원하는 페르소나 규칙 또는 기존 양식(`.docx`, `.pptx`)에 맞춰 편집 가능한 Word/PowerPoint 문서를 생성해 주는 데스크톱 프로그램입니다.
 
-<!-- ![DocuPilot 실행 화면](docs/screenshot.png) -->
+![DocuPilot 실행 화면](docs/screenshot.png)
 
 ---
 
