@@ -14,6 +14,8 @@ import shutil
 import sys
 from typing import Iterable
 
+from prompt_builder import ensure_default_personas
+
 SUBFOLDER_NAMES: tuple[str, ...] = (
     "00_페르소나_설정",
     "01_참고자료",
@@ -32,6 +34,7 @@ class ProjectSetupResult:
     subfolders: dict[str, Path]
     already_existed: bool
     created_subfolders: list[str] = field(default_factory=list)
+    created_personas: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -110,12 +113,15 @@ def create_or_connect_project(
             created_subfolders.append(folder_name)
         subfolders[folder_name] = sub_path
 
+    created_personas = ensure_default_personas(subfolders["00_페르소나_설정"])
+
     return ProjectSetupResult(
         project_name=valid_name,
         root_path=root_path,
         subfolders=subfolders,
         already_existed=already_existed,
         created_subfolders=created_subfolders,
+        created_personas=created_personas,
     )
 
 

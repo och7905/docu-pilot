@@ -1,4 +1,4 @@
-"""AI 문서 자동화 데스크톱 프로그램 - 1단계 프로토타입 GUI."""
+"""AI 문서 자동화 데스크톱 프로그램 - 2단계 프로토타입 GUI."""
 
 from __future__ import annotations
 
@@ -16,6 +16,13 @@ from file_manager import (
     delete_reference_file,
     get_desktop_path,
     list_reference_files,
+)
+from prompt_builder import (
+    build_prompt,
+    list_persona_files,
+    open_file_in_default_editor,
+    prepare_execution_payload,
+    read_persona_content,
 )
 
 
@@ -48,34 +55,41 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.font_family = _get_ui_font_family()
         self.current_project: ProjectSetupResult | None = None
+        self.persona_map: dict[str, Path] = {}
 
-        self.title("AI 문서 자동화 도우미 (1단계 프로토타입)")
-        self.geometry("800x600")
-        self.minsize(720, 540)
+        self.output_format_var = ctk.StringVar(value="Word (.docx)")
+        self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
 
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)  # 중단 영역(파일 목록) 확장
+        self.title("AI 문서 자동화 도우미 (2단계 프로토타입)")
+        self.geometry("950x750")
+        self.minsize(880, 680)
+
+        self.grid_columnconfigure(0, weight=4, uniform="col")
+        self.grid_columnconfigure(1, weight=6, uniform="col")
+        self.grid_rowconfigure(1, weight=1)
 
         self._build_header()
-        self._build_project_section()
-        self._build_reference_section()
+        self._build_left_column()
+        self._build_right_column()
         self._build_log_section()
+
+        self.bind("<FocusIn>", self._on_window_focus_in)
 
         desktop_path = get_desktop_path()
         self._append_log(f"프로그램이 준비되었습니다. (기본 바탕화면 경로: {desktop_path})")
-        self._append_log("상단에 프로젝트 이름을 입력한 뒤 [작업 폴더 생성] 버튼을 눌러주세요.")
+        self._append_log("좌측 상단에서 프로젝트 이름을 입력하고 [작업 폴더 생성]을 눌러주세요.")
 
     def _font(self, size: int = 13, weight: str = "normal") -> ctk.CTkFont:
         return ctk.CTkFont(family=self.font_family, size=size, weight=weight)
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=20, pady=(16, 6), sticky="ew")
+        header.grid(row=0, column=0, columnspan=2, padx=20, pady=(14, 6), sticky="ew")
         header.grid_columnconfigure(0, weight=1)
 
         title_label = ctk.CTkLabel(
             header,
-            text="AI 문서 자동화 작업 공간 설정",
+            text="AI 문서 자동화 작업 공간",
             font=self._font(size=20, weight="bold"),
             anchor="w",
         )
@@ -89,9 +103,27 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.theme_switch.grid(row=0, column=1, sticky="e")
 
-    def _build_project_section(self) -> None:
-        card = ctk.CTkFrame(self, corner_radius=12)
-        card.grid(row=1, column=0, padx=20, pady=6, sticky="ew")
+    def _build_left_column(self) -> None:
+        left_frame = ctk.CTkFrame(self, fg_color="transparent")
+        left_frame.grid(row=1, column=0, padx=(20, 8), pady=4, sticky="nsew")
+        left_frame.grid_columnconfigure(0, weight=1)
+        left_frame.grid_rowconfigure(1, weight=1)
+
+        self._build_project_section(left_frame)
+        self._build_reference_section(left_frame)
+
+    def _build_right_column(self) -> None:
+        right_frame = ctk.CTkFrame(self, fg_color="transparent")
+        right_frame.grid(row=1, column=1, padx=(8, 20), pady=4, sticky="nsew")
+        right_frame.grid_columnconfigure(0, weight=1)
+        right_frame.grid_rowconfigure(1, weight=1)
+
+        self._build_doc_settings_section(right_frame)
+        self._build_prompt_section(right_frame)
+
+    def _build_project_section(self, parent: ctk.CTkFrame) -> None:
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.grid(row=0, column=0, pady=(0, 8), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
         section_title = ctk.CTkLabel(
@@ -100,26 +132,26 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, columnspan=2, padx=16, pady=(12, 6), sticky="w")
+        section_title.grid(row=0, column=0, columnspan=2, padx=14, pady=(12, 6), sticky="w")
 
         self.project_entry = ctk.CTkEntry(
             card,
-            placeholder_text="예: 2026_마케팅_제안서",
-            height=38,
+            placeholder_text="예: 2026_신규사업_기획서",
+            height=36,
             font=self._font(size=13),
         )
-        self.project_entry.grid(row=1, column=0, padx=(16, 8), pady=(0, 8), sticky="ew")
+        self.project_entry.grid(row=1, column=0, padx=(14, 8), pady=(0, 8), sticky="ew")
         self.project_entry.bind("<Return>", lambda _event: self._on_create_project_folder())
 
         self.create_folder_btn = ctk.CTkButton(
             card,
             text="작업 폴더 생성",
-            width=140,
-            height=38,
+            width=120,
+            height=36,
             font=self._font(size=13, weight="bold"),
             command=self._on_create_project_folder,
         )
-        self.create_folder_btn.grid(row=1, column=1, padx=(0, 16), pady=(0, 8), sticky="e")
+        self.create_folder_btn.grid(row=1, column=1, padx=(0, 14), pady=(0, 8), sticky="e")
 
         self.project_status_label = ctk.CTkLabel(
             card,
@@ -127,67 +159,241 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             text_color=("gray40", "gray70"),
             anchor="w",
+            wraplength=330,
+            justify="left",
         )
-        self.project_status_label.grid(row=2, column=0, columnspan=2, padx=16, pady=(0, 12), sticky="w")
+        self.project_status_label.grid(row=2, column=0, columnspan=2, padx=14, pady=(0, 12), sticky="w")
 
-    def _build_reference_section(self) -> None:
-        card = ctk.CTkFrame(self, corner_radius=12)
-        card.grid(row=2, column=0, padx=20, pady=6, sticky="nsew")
+    def _build_reference_section(self, parent: ctk.CTkFrame) -> None:
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.grid(row=1, column=0, sticky="nsew")
         card.grid_columnconfigure(0, weight=1)
-        card.grid_rowconfigure(1, weight=1)
-
-        top_bar = ctk.CTkFrame(card, fg_color="transparent")
-        top_bar.grid(row=0, column=0, padx=16, pady=(12, 8), sticky="ew")
-        top_bar.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(2, weight=1)
 
         section_title = ctk.CTkLabel(
-            top_bar,
-            text="2. 참고자료 파일 목록 (01_참고자료)",
+            card,
+            text="2. 참고자료 관리 (01_참고자료)",
             font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, sticky="w")
+        section_title.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="w")
 
         self.select_files_btn = ctk.CTkButton(
-            top_bar,
+            card,
             text="참고자료 파일 선택 (다중 선택 가능)",
             height=34,
             font=self._font(size=13, weight="bold"),
             command=self._on_select_reference_files,
         )
-        self.select_files_btn.grid(row=0, column=1, sticky="e")
+        self.select_files_btn.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
 
         self.file_list_frame = ctk.CTkScrollableFrame(
             card,
             corner_radius=8,
             fg_color=("gray95", "gray17"),
         )
-        self.file_list_frame.grid(row=1, column=0, padx=16, pady=(0, 14), sticky="nsew")
+        self.file_list_frame.grid(row=2, column=0, padx=14, pady=(0, 12), sticky="nsew")
         self.file_list_frame.grid_columnconfigure(0, weight=1)
 
         self._refresh_reference_list()
 
-    def _build_log_section(self) -> None:
-        card = ctk.CTkFrame(self, corner_radius=12)
-        card.grid(row=3, column=0, padx=20, pady=(6, 16), sticky="ew")
+    def _build_doc_settings_section(self, parent: ctk.CTkFrame) -> None:
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.grid(row=0, column=0, pady=(0, 8), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
         section_title = ctk.CTkLabel(
             card,
-            text="3. 작업 로그 및 상태",
-            font=self._font(size=13, weight="bold"),
+            text="3. 문서 및 페르소나 설정",
+            font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, padx=16, pady=(10, 4), sticky="w")
+        section_title.grid(row=0, column=0, padx=14, pady=(12, 8), sticky="w")
 
-        self.log_textbox = ctk.CTkTextbox(
+        # 출력 문서 형식 선택
+        format_row = ctk.CTkFrame(card, fg_color="transparent")
+        format_row.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
+
+        format_label = ctk.CTkLabel(
+            format_row,
+            text="출력 형식:",
+            font=self._font(size=13, weight="bold"),
+        )
+        format_label.pack(side="left", padx=(0, 14))
+
+        word_radio = ctk.CTkRadioButton(
+            format_row,
+            text="Word (.docx)",
+            variable=self.output_format_var,
+            value="Word (.docx)",
+            font=self._font(size=13),
+        )
+        word_radio.pack(side="left", padx=(0, 16))
+
+        ppt_radio = ctk.CTkRadioButton(
+            format_row,
+            text="PPT (.pptx)",
+            variable=self.output_format_var,
+            value="PPT (.pptx)",
+            font=self._font(size=13),
+        )
+        ppt_radio.pack(side="left")
+
+        # 페르소나 선택 및 직접 열기
+        persona_label = ctk.CTkLabel(
             card,
-            height=115,
+            text="페르소나(문서 규칙) 선택 (00_페르소나_설정)",
+            font=self._font(size=12, weight="bold"),
+            anchor="w",
+        )
+        persona_label.grid(row=2, column=0, padx=14, pady=(2, 4), sticky="w")
+
+        persona_row = ctk.CTkFrame(card, fg_color="transparent")
+        persona_row.grid(row=3, column=0, padx=14, pady=(0, 8), sticky="ew")
+        persona_row.grid_columnconfigure(0, weight=1)
+
+        self.persona_dropdown = ctk.CTkOptionMenu(
+            persona_row,
+            variable=self.persona_var,
+            values=["프로젝트를 먼저 연결하세요"],
+            height=34,
+            font=self._font(size=12),
+            state="disabled",
+        )
+        self.persona_dropdown.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        self.refresh_persona_btn = ctk.CTkButton(
+            persona_row,
+            text="새로고침",
+            width=72,
+            height=34,
+            font=self._font(size=12),
+            fg_color=("gray75", "gray30"),
+            text_color=("gray10", "gray90"),
+            hover_color=("gray65", "gray40"),
+            command=self._refresh_persona_list,
+        )
+        self.refresh_persona_btn.grid(row=0, column=1, padx=(0, 6))
+
+        self.open_persona_btn = ctk.CTkButton(
+            persona_row,
+            text="페르소나 파일 직접 열기/수정",
+            width=165,
+            height=34,
+            font=self._font(size=12, weight="bold"),
+            command=self._on_open_persona_file,
+        )
+        self.open_persona_btn.grid(row=0, column=2)
+
+        # 주제 및 핵심 요구사항 입력
+        topic_label = ctk.CTkLabel(
+            card,
+            text="작성할 문서 주제 및 핵심 요구사항",
+            font=self._font(size=12, weight="bold"),
+            anchor="w",
+        )
+        topic_label.grid(row=4, column=0, padx=14, pady=(2, 2), sticky="w")
+
+        topic_hint = ctk.CTkLabel(
+            card,
+            text="예: 참고자료를 바탕으로 2026년 신규 사업 기획서 초안을 작성해줘",
+            font=self._font(size=11),
+            text_color=("gray45", "gray65"),
+            anchor="w",
+        )
+        topic_hint.grid(row=5, column=0, padx=14, pady=(0, 4), sticky="w")
+
+        self.topic_textbox = ctk.CTkTextbox(
+            card,
+            height=74,
             font=self._font(size=12),
             corner_radius=8,
             wrap="word",
         )
-        self.log_textbox.grid(row=1, column=0, padx=16, pady=(0, 12), sticky="ew")
+        self.topic_textbox.grid(row=6, column=0, padx=14, pady=(0, 12), sticky="ew")
+
+    def _build_prompt_section(self, parent: ctk.CTkFrame) -> None:
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.grid(row=1, column=0, sticky="nsew")
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(1, weight=1)
+
+        top_bar = ctk.CTkFrame(card, fg_color="transparent")
+        top_bar.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="ew")
+        top_bar.grid_columnconfigure(0, weight=1)
+
+        section_title = ctk.CTkLabel(
+            top_bar,
+            text="4. 프롬프트 미리보기 및 수정",
+            font=self._font(size=14, weight="bold"),
+            anchor="w",
+        )
+        section_title.grid(row=0, column=0, sticky="w")
+
+        self.generate_prompt_btn = ctk.CTkButton(
+            top_bar,
+            text="프롬프트 자동 생성",
+            width=140,
+            height=32,
+            font=self._font(size=12, weight="bold"),
+            command=self._on_generate_prompt,
+        )
+        self.generate_prompt_btn.grid(row=0, column=1, sticky="e")
+
+        self.prompt_textbox = ctk.CTkTextbox(
+            card,
+            font=self._font(size=12),
+            corner_radius=8,
+            wrap="word",
+        )
+        self.prompt_textbox.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="nsew")
+
+        bottom_bar = ctk.CTkFrame(card, fg_color="transparent")
+        bottom_bar.grid(row=2, column=0, padx=14, pady=(0, 12), sticky="ew")
+        bottom_bar.grid_columnconfigure(0, weight=1)
+
+        hint_label = ctk.CTkLabel(
+            bottom_bar,
+            text="생성된 프롬프트 내용을 직접 수정한 뒤 실행할 수 있습니다.",
+            font=self._font(size=11),
+            text_color=("gray45", "gray65"),
+            anchor="w",
+        )
+        hint_label.grid(row=0, column=0, sticky="w")
+
+        self.execute_btn = ctk.CTkButton(
+            bottom_bar,
+            text="문서 생성 실행",
+            width=140,
+            height=36,
+            font=self._font(size=13, weight="bold"),
+            fg_color=("#2e7d32", "#2e7d32"),
+            hover_color=("#1b5e20", "#1b5e20"),
+            command=self._on_execute_document_generation,
+        )
+        self.execute_btn.grid(row=0, column=1, sticky="e")
+
+    def _build_log_section(self) -> None:
+        card = ctk.CTkFrame(self, corner_radius=12)
+        card.grid(row=2, column=0, columnspan=2, padx=20, pady=(4, 16), sticky="ew")
+        card.grid_columnconfigure(0, weight=1)
+
+        section_title = ctk.CTkLabel(
+            card,
+            text="작업 로그 및 상태",
+            font=self._font(size=13, weight="bold"),
+            anchor="w",
+        )
+        section_title.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="w")
+
+        self.log_textbox = ctk.CTkTextbox(
+            card,
+            height=110,
+            font=self._font(size=12),
+            corner_radius=8,
+            wrap="word",
+        )
+        self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 12), sticky="ew")
         self.log_textbox.configure(state="disabled")
 
     def _toggle_appearance_mode(self) -> None:
@@ -200,6 +406,11 @@ class AIDocAutomationApp(ctk.CTk):
         self.log_textbox.insert("end", f"[{timestamp}] {message}\n")
         self.log_textbox.see("end")
         self.log_textbox.configure(state="disabled")
+
+    def _on_window_focus_in(self, event: object) -> None:
+        # 외부 에디터에서 페르소나 .md 파일을 추가/수정한 뒤 창으로 복귀할 때 목록 자동 반영
+        if getattr(event, "widget", None) is self and self.current_project is not None:
+            self._refresh_persona_list(silent=True)
 
     def _on_create_project_folder(self) -> None:
         raw_name = self.project_entry.get()
@@ -221,21 +432,19 @@ class AIDocAutomationApp(ctk.CTk):
         )
 
         if result.already_existed:
-            if result.created_subfolders:
-                added = ", ".join(result.created_subfolders)
-                msg = (
-                    f"이미 존재하는 '{result.project_name}' 폴더에 연결되었습니다. "
-                    f"(누락된 하위 폴더 생성: {added})"
-                )
-            else:
-                msg = f"이미 존재하는 '{result.project_name}' 폴더에 연결되었습니다. (기존 파일 유지)"
+            msg = f"이미 존재하는 '{result.project_name}' 폴더에 연결되었습니다. (기존 파일 유지)"
             messagebox.showinfo("기존 폴더 연결", msg)
             self._append_log(msg)
         else:
             self._append_log(f"바탕화면에 '{result.project_name}' 폴더가 생성되었습니다.")
             self._append_log("하위 폴더(00_페르소나_설정, 01_참고자료, 02_작성할_문서)가 생성되었습니다.")
 
+        if result.created_personas:
+            created_list = ", ".join(result.created_personas)
+            self._append_log(f"기본 페르소나 파일이 생성되었습니다: {created_list}")
+
         self._refresh_reference_list()
+        self._refresh_persona_list()
 
     def _on_select_reference_files(self) -> None:
         if self.current_project is None:
@@ -291,11 +500,11 @@ class AIDocAutomationApp(ctk.CTk):
         if self.current_project is None:
             empty_label = ctk.CTkLabel(
                 self.file_list_frame,
-                text="작업 폴더를 먼저 생성하거나 연결하면 여기에 참고자료 목록이 표시됩니다.",
+                text="작업 폴더를 먼저 연결하면 참고자료 목록이 표시됩니다.",
                 font=self._font(size=12),
                 text_color=("gray45", "gray65"),
             )
-            empty_label.grid(row=0, column=0, padx=12, pady=36)
+            empty_label.grid(row=0, column=0, padx=10, pady=28)
             return
 
         reference_dir = self.current_project.subfolders["01_참고자료"]
@@ -304,11 +513,11 @@ class AIDocAutomationApp(ctk.CTk):
         if not files:
             empty_label = ctk.CTkLabel(
                 self.file_list_frame,
-                text="추가된 참고자료가 없습니다. 우측 상단 버튼으로 파일을 추가해보세요.",
+                text="추가된 참고자료가 없습니다.\n상단 버튼으로 파일을 추가해보세요.",
                 font=self._font(size=12),
                 text_color=("gray45", "gray65"),
             )
-            empty_label.grid(row=0, column=0, padx=12, pady=36)
+            empty_label.grid(row=0, column=0, padx=10, pady=28)
             return
 
         for idx, file_path in enumerate(files):
@@ -317,29 +526,165 @@ class AIDocAutomationApp(ctk.CTk):
                 corner_radius=8,
                 fg_color=("white", "gray22"),
             )
-            row_frame.grid(row=idx, column=0, padx=4, pady=4, sticky="ew")
+            row_frame.grid(row=idx, column=0, padx=3, pady=3, sticky="ew")
             row_frame.grid_columnconfigure(0, weight=1)
 
             size_text = _format_file_size(file_path.stat().st_size)
             name_label = ctk.CTkLabel(
                 row_frame,
-                text=f"{file_path.name}  ({size_text})",
-                font=self._font(size=13),
+                text=f"{file_path.name} ({size_text})",
+                font=self._font(size=12),
                 anchor="w",
             )
-            name_label.grid(row=0, column=0, padx=12, pady=8, sticky="w")
+            name_label.grid(row=0, column=0, padx=10, pady=6, sticky="w")
 
             delete_btn = ctk.CTkButton(
                 row_frame,
                 text="삭제",
-                width=64,
-                height=28,
-                font=self._font(size=12),
+                width=54,
+                height=26,
+                font=self._font(size=11),
                 fg_color=("#d9534f", "#c9302c"),
                 hover_color=("#c9302c", "#ac2925"),
                 command=lambda p=file_path: self._on_delete_reference_file(p),
             )
-            delete_btn.grid(row=0, column=1, padx=10, pady=6, sticky="e")
+            delete_btn.grid(row=0, column=1, padx=8, pady=5, sticky="e")
+
+    def _refresh_persona_list(self, silent: bool = False) -> None:
+        if self.current_project is None:
+            self.persona_map = {}
+            self.persona_dropdown.configure(
+                values=["프로젝트를 먼저 연결하세요"],
+                state="disabled",
+            )
+            self.persona_var.set("프로젝트를 먼저 연결하세요")
+            return
+
+        persona_dir = self.current_project.subfolders["00_페르소나_설정"]
+        persona_files = list_persona_files(persona_dir)
+        self.persona_map = {path.name: path for path in persona_files}
+
+        if not persona_files:
+            self.persona_dropdown.configure(
+                values=["(.md 파일 없음)"],
+                state="disabled",
+            )
+            self.persona_var.set("(.md 파일 없음)")
+            if not silent:
+                self._append_log("안내: '00_페르소나_설정' 폴더에 .md 파일이 없습니다.")
+            return
+
+        names = list(self.persona_map.keys())
+        current_selected = self.persona_var.get()
+        self.persona_dropdown.configure(values=names, state="normal")
+        if current_selected in self.persona_map:
+            self.persona_var.set(current_selected)
+        else:
+            self.persona_var.set(names[0])
+
+        if not silent:
+            self._append_log(f"페르소나 목록을 불러왔습니다. (총 {len(names)}개)")
+
+    def _on_open_persona_file(self) -> None:
+        if self.current_project is None:
+            warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
+            messagebox.showwarning("프로젝트 미연결", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
+        selected_name = self.persona_var.get()
+        persona_path = self.persona_map.get(selected_name)
+        if persona_path is None:
+            messagebox.showwarning("페르소나 없음", "열 수 있는 페르소나(.md) 파일이 선택되지 않았습니다.")
+            return
+
+        try:
+            open_file_in_default_editor(persona_path)
+            self._append_log(f"페르소나 파일을 기본 에디터로 열었습니다: {persona_path.name}")
+        except OSError as exc:
+            messagebox.showerror("파일 열기 오류", f"페르소나 파일을 여는 중 오류가 발생했습니다:\n{exc}")
+            self._append_log(f"오류: 페르소나 파일 열기 실패 ({exc})")
+
+    def _on_generate_prompt(self) -> None:
+        if self.current_project is None:
+            warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
+            messagebox.showwarning("프로젝트 미연결", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
+        self._refresh_persona_list(silent=True)
+        selected_name = self.persona_var.get()
+        persona_path = self.persona_map.get(selected_name)
+        if persona_path is None:
+            messagebox.showwarning("페르소나 선택", "적용할 페르소나(.md) 파일을 선택해주세요.")
+            return
+
+        try:
+            persona_content = read_persona_content(persona_path)
+            user_topic = self.topic_textbox.get("1.0", "end")
+            reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
+            generated = build_prompt(
+                output_format=self.output_format_var.get(),
+                persona_name=selected_name,
+                persona_content=persona_content,
+                user_topic=user_topic,
+                reference_files=reference_files,
+            )
+        except ValueError as exc:
+            messagebox.showwarning("입력 확인", str(exc))
+            self._append_log(f"경고: {exc}")
+            return
+        except OSError as exc:
+            messagebox.showerror("페르소나 읽기 오류", f"페르소나 파일을 읽는 중 오류가 발생했습니다:\n{exc}")
+            self._append_log(f"오류: 페르소나 읽기 실패 ({exc})")
+            return
+
+        self.prompt_textbox.delete("1.0", "end")
+        self.prompt_textbox.insert("1.0", generated)
+        self._append_log(
+            f"프롬프트가 자동 생성되었습니다. (형식: {self.output_format_var.get()}, "
+            f"페르소나: {selected_name}, 참고자료: {len(reference_files)}개)"
+        )
+
+    def _on_execute_document_generation(self) -> None:
+        if self.current_project is None:
+            warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
+            messagebox.showwarning("프로젝트 미연결", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
+        final_prompt = self.prompt_textbox.get("1.0", "end")
+        reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
+        output_dir = self.current_project.subfolders["02_작성할_문서"]
+
+        try:
+            payload = prepare_execution_payload(
+                final_prompt=final_prompt,
+                reference_files=reference_files,
+                output_format=self.output_format_var.get(),
+                output_dir=output_dir,
+            )
+        except ValueError as exc:
+            messagebox.showwarning("프롬프트 확인", str(exc))
+            self._append_log(f"경고: {exc}")
+            return
+
+        ref_paths_text = (
+            ", ".join(str(p) for p in payload.reference_files)
+            if payload.reference_files
+            else "없음"
+        )
+        self._append_log("========== [2단계 문서 생성 실행 준비 완료] ==========")
+        self._append_log(f"• 출력 형식: {payload.output_format}")
+        self._append_log(f"• 저장 대상 폴더: {payload.output_dir}")
+        self._append_log(f"• 연결된 참고자료 경로 ({len(payload.reference_files)}개): {ref_paths_text}")
+        self._append_log(f"• 확정된 최종 프롬프트:\n{payload.final_prompt}")
+        self._append_log("=====================================================")
+
+        messagebox.showinfo(
+            "프롬프트 확정 완료",
+            "최종 프롬프트와 참고자료 경로가 정상적으로 준비되었습니다.\n하단 작업 로그에서 상세 내용을 확인할 수 있습니다.",
+        )
 
 
 def main() -> None:
