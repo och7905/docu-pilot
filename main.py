@@ -25,7 +25,9 @@ from ai_generator import (
 from config_manager import (
     AppConfig,
     get_saved_provider_key,
+    get_valid_recent_projects,
     load_config,
+    record_recent_project,
     save_config,
     set_saved_provider_key,
 )
@@ -113,6 +115,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.append_target_path: Path | None = None
         self.detected_placeholders: list[str] = []
         self.template_analysis: TemplateAnalysisResult | None = None
+        self.recent_project_map: dict[str, Path] = {}
         self._is_generating = False
         self._api_drawer_open = False
 
@@ -120,6 +123,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
         self.save_mode_var = ctk.StringVar(value=SAVE_MODES[0])
+        self.recent_project_var = ctk.StringVar(value="최근 작업 프로젝트 선택")
 
         initial_exec_mode = (
             self.app_config.exec_mode
@@ -311,13 +315,29 @@ class AIDocAutomationApp(ctk.CTk):
         card.grid(row=0, column=0, pady=(0, 8), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
-        section_title = ctk.CTkLabel(
-            card,
+        title_row = ctk.CTkFrame(card, fg_color="transparent")
+        title_row.grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 6), sticky="ew")
+        title_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            title_row,
             text="1. 작업 프로젝트 폴더",
             font=self._font(size=14, weight="bold"),
             anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.reset_workspace_btn = ctk.CTkButton(
+            title_row,
+            text="초기화 (새 작업)",
+            width=110,
+            height=26,
+            font=self._font(size=11, weight="bold"),
+            fg_color=("gray78", "gray28"),
+            text_color=("gray10", "gray90"),
+            hover_color=("gray68", "gray38"),
+            command=self._on_reset_workspace,
         )
-        section_title.grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 6), sticky="w")
+        self.reset_workspace_btn.grid(row=0, column=1, sticky="e")
 
         self.project_entry = ctk.CTkEntry(
             card,
@@ -351,6 +371,27 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.connect_folder_btn.grid(row=1, column=2, padx=(0, 14), pady=(0, 8), sticky="e")
 
+        recent_row = ctk.CTkFrame(card, fg_color="transparent")
+        recent_row.grid(row=2, column=0, columnspan=3, padx=14, pady=(0, 6), sticky="ew")
+        recent_row.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            recent_row,
+            text="최근 작업:",
+            font=self._font(size=12, weight="bold"),
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        self.recent_projects_menu = ctk.CTkOptionMenu(
+            recent_row,
+            variable=self.recent_project_var,
+            values=["최근 기록 없음"],
+            height=30,
+            font=self._font(size=11),
+            state="disabled",
+            command=self._on_select_recent_project,
+        )
+        self.recent_projects_menu.grid(row=0, column=1, sticky="ew")
+
         self.project_status_label = ctk.CTkLabel(
             card,
             text="연결된 프로젝트: 없음",
@@ -360,7 +401,7 @@ class AIDocAutomationApp(ctk.CTk):
             wraplength=340,
             justify="left",
         )
-        self.project_status_label.grid(row=2, column=0, columnspan=3, padx=14, pady=(0, 12), sticky="w")
+        self.project_status_label.grid(row=3, column=0, columnspan=3, padx=14, pady=(0, 12), sticky="w")
 
     def _build_reference_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(parent, corner_radius=12)
@@ -1041,26 +1082,61 @@ class AIDocAutomationApp(ctk.CTk):
             self.direct_api_key_entry.delete(0, "end")
             self.direct_api_key_entry.insert(0, restored_key)
 
-        last_path_str = self.app_config.last_project_path.strip()
-        if last_path_str:
-            last_path = Path(last_path_str)
-            if last_path.exists() and last_path.is_dir():
-                try:
-                    result = create_or_connect_project(last_path.name, base_dir=last_path.parent)
-                    self.current_project = result
-                    self.project_entry.delete(0, "end")
-                    self.project_entry.insert(0, result.project_name)
-                    self.project_status_label.configure(
-                        text=f"연결된 프로젝트: {result.root_path}",
-                        text_color=("#1f6aa5", "#5dade2"),
-                    )
-                    self.web_open_output_btn.configure(state="normal")
-                    self.direct_open_output_btn.configure(state="normal")
-                    self._refresh_reference_list()
-                    self._refresh_persona_list(silent=True)
-                    self._append_log(f"이전 작업 폴더에 자동 연결되었습니다: {result.root_path}")
-                except Exception:
-                    pass
+        self._refresh_recent_projects_dropdown()
+
+    def _refresh_recent_projects_dropdown(self) -> None:
+        valid_paths = get_valid_recent_projects(self.app_config)
+        self.recent_project_map = {f"{p.name} ({p})": p for p in valid_paths}
+        if not self.recent_project_map:
+            self.recent_projects_menu.configure(values=["최근 기록 없음"], state="disabled")
+            self.recent_project_var.set("최근 기록 없음")
+            return
+
+        labels = list(self.recent_project_map.keys())
+        self.recent_projects_menu.configure(values=labels, state="normal")
+        self.recent_project_var.set("최근 작업 프로젝트 선택")
+
+    def _on_select_recent_project(self, choice: str) -> None:
+        target_path = self.recent_project_map.get(choice)
+        if target_path is None:
+            return
+        try:
+            result = connect_existing_project(target_path)
+        except (NotADirectoryError, OSError) as exc:
+            messagebox.showerror("프로젝트 연결 오류", f"선택한 프로젝트를 열 수 없습니다:\n{exc}")
+            self._append_log(f"오류: 최근 프로젝트 연결 실패 ({exc})")
+            self._refresh_recent_projects_dropdown()
+            return
+
+        self._apply_connected_project(result)
+        self._append_log(f"최근 작업 프로젝트를 불러왔습니다: {result.root_path}")
+
+    def _on_reset_workspace(self) -> None:
+        self.current_project = None
+        self.selected_template_path = None
+        self.original_template_path = None
+        self.append_target_path = None
+        self.detected_placeholders = []
+        self.template_analysis = None
+
+        self.project_entry.delete(0, "end")
+        self.project_status_label.configure(
+            text="연결된 프로젝트: 없음",
+            text_color=("gray40", "gray70"),
+        )
+        self.web_open_output_btn.configure(state="disabled")
+        self.direct_open_output_btn.configure(state="disabled")
+
+        self.topic_textbox.delete("1.0", "end")
+        self.prompt_textbox.delete("1.0", "end")
+        self.ai_response_textbox.delete("1.0", "end")
+
+        self._update_template_status_ui()
+        self._refresh_reference_list()
+        self._refresh_persona_list(silent=True)
+        self._refresh_recent_projects_dropdown()
+        self._set_progress("대기 중", active=False)
+        self._append_log("새 작업을 위해 작업 화면을 초기화했습니다.")
 
     def _persist_current_config(self) -> None:
         provider = self.api_provider_var.get()
@@ -1074,7 +1150,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.app_config.save_api_key = bool(self.save_api_key_var.get())
         self.app_config.appearance_mode = "Dark" if self.theme_switch.get() == 1 else "Light"
         if self.current_project is not None:
-            self.app_config.last_project_path = str(self.current_project.root_path)
+            record_recent_project(self.app_config, self.current_project.root_path)
 
         if self.app_config.save_api_key:
             current_key = self.direct_api_key_entry.get().strip() or self.api_key_entry.get().strip()
@@ -1176,6 +1252,7 @@ class AIDocAutomationApp(ctk.CTk):
         self._refresh_reference_list()
         self._refresh_persona_list()
         self._persist_current_config()
+        self._refresh_recent_projects_dropdown()
 
     def _on_connect_existing_folder(self) -> None:
         selected_dir = filedialog.askdirectory(title="연결할 기존 작업 폴더 선택")

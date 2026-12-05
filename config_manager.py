@@ -11,13 +11,14 @@ import sys
 
 APP_DIR_NAME = "DocuPilot"
 CONFIG_FILENAME = "config.json"
+MAX_RECENT_PROJECTS = 5
 
 
 @dataclass
 class AppConfig:
     """프로그램 종료 후에도 유지되는 사용자 설정 데이터."""
 
-    last_project_path: str = ""
+    recent_projects: list[str] = field(default_factory=list)
     exec_mode: str = "웹 AI 연동 (무료/구독 계정 사용 - 추천)"
     web_ai_site: str = "Gemini 웹"
     api_provider: str = "Gemini"
@@ -77,6 +78,49 @@ def set_saved_provider_key(config: AppConfig, provider: str, plain_key: str) -> 
         config.api_keys_b64[provider] = encode_secret(cleaned)
 
 
+def record_recent_project(
+    config: AppConfig,
+    project_path: str | Path,
+    max_items: int = MAX_RECENT_PROJECTS,
+) -> list[str]:
+    """최근 작업 프로젝트 경로를 중복 없이 맨 앞(index 0)에 추가하고 최대 개수를 유지한다."""
+    normalized = str(Path(project_path).resolve())
+    norm_key = os.path.normcase(normalized)
+
+    deduped = [normalized]
+    for existing in config.recent_projects:
+        existing_str = str(existing).strip()
+        if not existing_str:
+            continue
+        if os.path.normcase(str(Path(existing_str))) == norm_key:
+            continue
+        deduped.append(existing_str)
+
+    config.recent_projects = deduped[:max_items]
+    return config.recent_projects
+
+
+def get_valid_recent_projects(config: AppConfig) -> list[Path]:
+    """저장된 최근 프로젝트 목록 중 실제로 존재하는 유효한 폴더만 순서대로 반환한다."""
+    valid_paths: list[Path] = []
+    seen_keys: set[str] = set()
+
+    for raw_path in config.recent_projects:
+        cleaned = str(raw_path).strip()
+        if not cleaned:
+            continue
+        path = Path(cleaned)
+        if not path.exists() or not path.is_dir():
+            continue
+        norm_key = os.path.normcase(str(path.resolve()))
+        if norm_key in seen_keys:
+            continue
+        seen_keys.add(norm_key)
+        valid_paths.append(path)
+
+    return valid_paths
+
+
 def load_config(config_path: Path | None = None) -> AppConfig:
     """로컬 `config.json`에서 사용자 설정을 불러온다. 파일이 없거나 손상되면 기본값을 반환한다."""
     target = config_path or get_default_config_path()
@@ -99,8 +143,17 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         else {}
     )
 
+    recent_raw = raw.get("recent_projects")
+    recent_projects: list[str] = []
+    if isinstance(recent_raw, list):
+        recent_projects = [str(p).strip() for p in recent_raw if str(p).strip()][:MAX_RECENT_PROJECTS]
+    elif raw.get("last_project_path"):
+        legacy_last = str(raw.get("last_project_path")).strip()
+        if legacy_last:
+            recent_projects = [legacy_last]
+
     return AppConfig(
-        last_project_path=str(raw.get("last_project_path", defaults.last_project_path)),
+        recent_projects=recent_projects,
         exec_mode=str(raw.get("exec_mode", defaults.exec_mode)),
         web_ai_site=str(raw.get("web_ai_site", defaults.web_ai_site)),
         api_provider=str(raw.get("api_provider", defaults.api_provider)),
