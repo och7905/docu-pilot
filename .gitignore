@@ -1,22 +1,26 @@
+# 파이썬 캐시 및 가상환경
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/
+
 # PyInstaller 빌드 산출물
 build/
 dist/
 *.spec
 
-# 로컬 개인 설정 및 캐시
+# 사용자 설정 및 보안 민감 파일
 config.json
 .env
-__pycache__/
-*.pyc
-.venv/
-venv/
-
-# 테스트용 생성 문서 및 OS 임시 파일
+*.key
 *.log
+
+# OS 및 에디터/에이전트 메타파일
 .DS_Store
 Thumbs.db
-
-# 외부 디자인 스킬 및 임시 디렉터리
+.vscode/
+.idea/
 .agent_skills/
 _temp_skills/
 .claude/
