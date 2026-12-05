@@ -112,26 +112,29 @@ def _replace_in_pptx_shape(shape: object, replacements: dict[str, str]) -> int:
     return count
 
 
-def write_freeform_docx(data: dict[str, Any], output_dir: Path) -> Path:
-    """모드 1 JSON 데이터를 바탕으로 새 Word(.docx) 문서를 생성해 저장한다."""
+def _save_office_document(doc_or_prs: object, output_path: Path) -> Path:
+    """Word/PowerPoint 문서를 저장하며 파일 잠금(PermissionError) 시 안내 메시지를 반환한다."""
     try:
-        from docx import Document
-        from docx.shared import RGBColor
-    except ImportError as exc:
-        raise ImportError(
-            "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        doc_or_prs.save(str(output_path))  # type: ignore[attr-defined]
+    except PermissionError as exc:
+        raise PermissionError(
+            f"파일이 열려 있습니다. 파일을 닫은 후 다시 시도해 주세요.\n({output_path})"
         ) from exc
+    return output_path
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+
+def _append_content_to_docx(doc: object, data: dict[str, Any]) -> None:
+    """`Document` 객체 끝에 제목, 부제목, 섹션(본문·불릿·표)을 추가한다."""
+    from docx.shared import RGBColor
+
     title = str(data.get("document_title") or "AI_생성_문서").strip()
     subtitle = str(data.get("subtitle") or "").strip()
     sections = data.get("sections") or []
 
-    doc = Document()
-    doc.add_heading(title, level=0)
+    doc.add_heading(title, level=0)  # type: ignore[attr-defined]
 
     if subtitle:
-        sub_para = doc.add_paragraph()
+        sub_para = doc.add_paragraph()  # type: ignore[attr-defined]
         sub_run = sub_para.add_run(subtitle)
         sub_run.italic = True
         sub_run.font.color.rgb = RGBColor(0x55, 0x55, 0x55)
@@ -142,18 +145,18 @@ def write_freeform_docx(data: dict[str, Any], output_dir: Path) -> Path:
 
         heading = str(section.get("heading") or "").strip()
         if heading:
-            doc.add_heading(heading, level=1)
+            doc.add_heading(heading, level=1)  # type: ignore[attr-defined]
 
         paragraph_text = str(section.get("paragraph") or "").strip()
         if paragraph_text:
-            doc.add_paragraph(paragraph_text)
+            doc.add_paragraph(paragraph_text)  # type: ignore[attr-defined]
 
         bullets = section.get("bullets") or []
         if isinstance(bullets, list):
             for item in bullets:
                 item_text = str(item or "").strip()
                 if item_text:
-                    doc.add_paragraph(item_text, style="List Bullet")
+                    doc.add_paragraph(item_text, style="List Bullet")  # type: ignore[attr-defined]
 
         table_data = section.get("table")
         if isinstance(table_data, dict):
@@ -165,7 +168,7 @@ def write_freeform_docx(data: dict[str, Any], output_dir: Path) -> Path:
             )
             if col_count > 0 and (headers or rows):
                 total_rows = (1 if headers else 0) + len(rows)
-                table = doc.add_table(rows=total_rows, cols=col_count)
+                table = doc.add_table(rows=total_rows, cols=col_count)  # type: ignore[attr-defined]
                 table.style = "Table Grid"
 
                 row_offset = 0
@@ -183,34 +186,40 @@ def write_freeform_docx(data: dict[str, Any], output_dir: Path) -> Path:
                     for col_idx in range(min(col_count, len(row_values))):
                         table.cell(r_idx + row_offset, col_idx).text = str(row_values[col_idx])
 
-                doc.add_paragraph()  # 표 아래 여백
-
-    filename = f"{_sanitize_filename(title)}_{_timestamp_str()}.docx"
-    output_path = output_dir / filename
-    doc.save(str(output_path))
-    return output_path
+                doc.add_paragraph()  # type: ignore[attr-defined]
 
 
-def write_freeform_pptx(data: dict[str, Any], output_dir: Path) -> Path:
-    """모드 1 JSON 데이터를 바탕으로 새 PowerPoint(.pptx) 문서를 생성해 저장한다."""
+def write_freeform_docx(data: dict[str, Any], output_dir: Path) -> Path:
+    """모드 1 JSON 데이터를 바탕으로 새 Word(.docx) 문서를 생성해 저장한다."""
     try:
-        from pptx import Presentation
-        from pptx.util import Inches, Pt
+        from docx import Document
     except ImportError as exc:
         raise ImportError(
-            "python-pptx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+            "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
         ) from exc
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    title = str(data.get("document_title") or "AI_생성_문서").strip()
+
+    doc = Document()
+    _append_content_to_docx(doc, data)
+
+    filename = f"{_sanitize_filename(title)}_{_timestamp_str()}.docx"
+    output_path = output_dir / filename
+    return _save_office_document(doc, output_path)
+
+
+def _append_content_to_pptx(prs: object, data: dict[str, Any]) -> None:
+    """`Presentation` 객체 끝에 표지 슬라이드 및 섹션별 본문 슬라이드를 추가한다."""
+    from pptx.util import Inches, Pt
+
     title = str(data.get("document_title") or "AI_생성_발표자료").strip()
     subtitle = str(data.get("subtitle") or "").strip()
     sections = data.get("sections") or []
 
-    prs = Presentation()
-
     # 표지 슬라이드
-    cover_layout = prs.slide_layouts[0]
-    cover_slide = prs.slides.add_slide(cover_layout)
+    cover_layout = prs.slide_layouts[0]  # type: ignore[attr-defined]
+    cover_slide = prs.slides.add_slide(cover_layout)  # type: ignore[attr-defined]
     if cover_slide.shapes.title is not None:
         cover_slide.shapes.title.text = title
     if len(cover_slide.placeholders) > 1:
@@ -231,10 +240,10 @@ def write_freeform_pptx(data: dict[str, Any], output_dir: Path) -> Path:
             table_data.get("headers") or table_data.get("rows")
         )
 
-        layout_idx = 1 if not has_table else 5  # 1: 제목+내용, 5: 제목만
-        if layout_idx >= len(prs.slide_layouts):
+        layout_idx = 1 if not has_table else 5
+        if layout_idx >= len(prs.slide_layouts):  # type: ignore[attr-defined]
             layout_idx = 0
-        slide = prs.slides.add_slide(prs.slide_layouts[layout_idx])
+        slide = prs.slides.add_slide(prs.slide_layouts[layout_idx])  # type: ignore[attr-defined]
 
         if slide.shapes.title is not None:
             slide.shapes.title.text = heading or title
@@ -296,16 +305,67 @@ def write_freeform_pptx(data: dict[str, Any], output_dir: Path) -> Path:
             notes_slide = slide.notes_slide
             notes_slide.notes_text_frame.text = speaker_note
 
+
+def write_freeform_pptx(data: dict[str, Any], output_dir: Path) -> Path:
+    """모드 1 JSON 데이터를 바탕으로 새 PowerPoint(.pptx) 문서를 생성해 저장한다."""
+    try:
+        from pptx import Presentation
+    except ImportError as exc:
+        raise ImportError(
+            "python-pptx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        ) from exc
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    title = str(data.get("document_title") or "AI_생성_발표자료").strip()
+
+    prs = Presentation()
+    _append_content_to_pptx(prs, data)
+
     filename = f"{_sanitize_filename(title)}_{_timestamp_str()}.pptx"
     output_path = output_dir / filename
-    prs.save(str(output_path))
-    return output_path
+    return _save_office_document(prs, output_path)
+
+
+def append_to_existing_docx(target_path: Path, data: dict[str, Any]) -> Path:
+    """기존 `.docx` 파일을 열어 페이지 나누기 후 AI 생성 섹션·표를 끝에 이어 붙인다."""
+    try:
+        from docx import Document
+    except ImportError as exc:
+        raise ImportError(
+            "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        ) from exc
+
+    if not target_path.exists() or not target_path.is_file():
+        raise FileNotFoundError(f"이어 붙일 대상 파일을 찾을 수 없습니다: {target_path}")
+
+    doc = Document(str(target_path))
+    doc.add_page_break()
+    _append_content_to_docx(doc, data)
+    return _save_office_document(doc, target_path)
+
+
+def append_to_existing_pptx(target_path: Path, data: dict[str, Any]) -> Path:
+    """기존 `.pptx` 파일을 열어 끝에 AI 생성 슬라이드를 이어 붙인다."""
+    try:
+        from pptx import Presentation
+    except ImportError as exc:
+        raise ImportError(
+            "python-pptx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
+        ) from exc
+
+    if not target_path.exists() or not target_path.is_file():
+        raise FileNotFoundError(f"이어 붙일 대상 파일을 찾을 수 없습니다: {target_path}")
+
+    prs = Presentation(str(target_path))
+    _append_content_to_pptx(prs, data)
+    return _save_office_document(prs, target_path)
 
 
 def fill_template_docx(
     template_path: Path,
     replacements: dict[str, str],
     output_dir: Path,
+    overwrite_original: bool = False,
 ) -> Path:
     """모드 2: 기존 `.docx` 양식의 서식을 유지한 채 `{{태그}}`를 치환해 저장한다."""
     try:
@@ -315,7 +375,6 @@ def fill_template_docx(
             "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
         ) from exc
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     doc = Document(str(template_path))
 
     for paragraph in doc.paragraphs:
@@ -331,16 +390,20 @@ def fill_template_docx(
             for table in container.tables:
                 _replace_in_docx_table(table, replacements)
 
-    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.docx"
-    output_path = output_dir / out_name
-    doc.save(str(output_path))
-    return output_path
+    if overwrite_original:
+        output_path = template_path
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.docx"
+        output_path = output_dir / out_name
+    return _save_office_document(doc, output_path)
 
 
 def fill_template_pptx(
     template_path: Path,
     replacements: dict[str, str],
     output_dir: Path,
+    overwrite_original: bool = False,
 ) -> Path:
     """모드 2: 기존 `.pptx` 양식의 서식을 유지한 채 `{{태그}}`를 치환해 저장한다."""
     try:
@@ -350,17 +413,19 @@ def fill_template_pptx(
             "python-pptx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
         ) from exc
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     prs = Presentation(str(template_path))
 
     for slide in prs.slides:
         for shape in slide.shapes:
             _replace_in_pptx_shape(shape, replacements)
 
-    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.pptx"
-    output_path = output_dir / out_name
-    prs.save(str(output_path))
-    return output_path
+    if overwrite_original:
+        output_path = template_path
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.pptx"
+        output_path = output_dir / out_name
+    return _save_office_document(prs, output_path)
 
 
 def _set_paragraphs_text_preserve_format(paragraphs: list[object], new_text: str) -> None:
@@ -389,6 +454,7 @@ def fill_template_auto_table_docx(
     replacements: dict[str, str],
     cell_mappings: dict[str, list[Any]],
     output_dir: Path,
+    overwrite_original: bool = False,
 ) -> Path:
     """모드 2(auto_table): `.docx` 표의 감지된 빈 셀 좌표에 서식을 유지하며 값을 채운다."""
     try:
@@ -398,7 +464,6 @@ def fill_template_auto_table_docx(
             "python-docx 패키지가 설치되어 있지 않습니다. 'pip install -r requirements.txt'를 실행해주세요."
         ) from exc
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     doc = Document(str(template_path))
 
     for field_name, targets in cell_mappings.items():
@@ -413,10 +478,13 @@ def fill_template_auto_table_docx(
                     cell = table.cell(r_idx, c_idx)
                     _set_paragraphs_text_preserve_format(list(cell.paragraphs), value)
 
-    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.docx"
-    output_path = output_dir / out_name
-    doc.save(str(output_path))
-    return output_path
+    if overwrite_original:
+        output_path = template_path
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.docx"
+        output_path = output_dir / out_name
+    return _save_office_document(doc, output_path)
 
 
 def fill_template_auto_table_pptx(
@@ -424,6 +492,7 @@ def fill_template_auto_table_pptx(
     replacements: dict[str, str],
     cell_mappings: dict[str, list[Any]],
     output_dir: Path,
+    overwrite_original: bool = False,
 ) -> Path:
     """모드 2(auto_table): `.pptx` 표의 감지된 빈 셀 좌표에 서식을 유지하며 값을 채운다."""
     try:
@@ -440,7 +509,6 @@ def fill_template_auto_table_pptx(
             for child in shape.shapes:  # type: ignore[attr-defined]
                 yield from _iter_tables(child)
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     prs = Presentation(str(template_path))
 
     slide_tables: dict[int, list[object]] = {}
@@ -467,10 +535,13 @@ def fill_template_auto_table_pptx(
                     else:
                         cell.text = value
 
-    out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.pptx"
-    output_path = output_dir / out_name
-    prs.save(str(output_path))
-    return output_path
+    if overwrite_original:
+        output_path = template_path
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_name = f"{_sanitize_filename(template_path.stem)}_완성_{_timestamp_str()}.pptx"
+        output_path = output_dir / out_name
+    return _save_office_document(prs, output_path)
 
 
 def generate_document_file(
@@ -481,8 +552,34 @@ def generate_document_file(
     template_path: Path | None = None,
     scan_mode: str = "tag",
     cell_mappings: dict[str, list[Any]] | None = None,
+    save_mode: str = "새 파일로 저장 (원본 보호 - 기본값)",
+    append_target_path: Path | None = None,
 ) -> Path:
-    """모드와 출력 형식에 맞춰 최종 `.docx` 또는 `.pptx` 파일을 생성해 저장한다."""
+    """모드·저장 방식·출력 형식에 맞춰 최종 `.docx` 또는 `.pptx` 파일을 생성·저장한다."""
+    if save_mode.startswith("기존 파일에 이어서 추가하기"):
+        if append_target_path is None:
+            raise ValueError("이어서 추가할 대상 파일(.docx 또는 .pptx)을 선택해주세요.")
+        append_data = data
+        if mode == "모드 2" and "sections" not in data:
+            append_data = {
+                "document_title": "AI 양식 작성 결과",
+                "subtitle": "",
+                "sections": [
+                    {
+                        "heading": "작성 항목 요약",
+                        "bullets": [f"{k}: {v}" for k, v in data.items()],
+                    }
+                ],
+            }
+        suffix = append_target_path.suffix.lower()
+        if suffix == ".docx":
+            return append_to_existing_docx(append_target_path, append_data)
+        if suffix == ".pptx":
+            return append_to_existing_pptx(append_target_path, append_data)
+        raise ValueError(f"이어서 추가하기는 .docx 또는 .pptx 파일만 지원합니다: {suffix}")
+
+    overwrite_original = save_mode.startswith("원본 파일에 직접 덮어쓰기")
+
     if mode == "모드 2":
         if template_path is None:
             raise ValueError("양식 채우기 모드에서는 원본 양식 파일 경로가 필요합니다.")
@@ -492,16 +589,27 @@ def generate_document_file(
         if scan_mode == "auto_table":
             mappings = cell_mappings or {}
             if suffix == ".docx":
-                return fill_template_auto_table_docx(template_path, replacements, mappings, output_dir)
+                return fill_template_auto_table_docx(
+                    template_path, replacements, mappings, output_dir, overwrite_original=overwrite_original
+                )
             if suffix == ".pptx":
-                return fill_template_auto_table_pptx(template_path, replacements, mappings, output_dir)
+                return fill_template_auto_table_pptx(
+                    template_path, replacements, mappings, output_dir, overwrite_original=overwrite_original
+                )
             raise ValueError(f"지원하지 않는 양식 확장자입니다: {suffix}")
 
         if suffix == ".docx":
-            return fill_template_docx(template_path, replacements, output_dir)
+            return fill_template_docx(
+                template_path, replacements, output_dir, overwrite_original=overwrite_original
+            )
         if suffix == ".pptx":
-            return fill_template_pptx(template_path, replacements, output_dir)
+            return fill_template_pptx(
+                template_path, replacements, output_dir, overwrite_original=overwrite_original
+            )
         raise ValueError(f"지원하지 않는 양식 확장자입니다: {suffix}")
+
+    if overwrite_original:
+        raise ValueError("'원본 파일에 직접 덮어쓰기'는 양식 채우기 모드(모드 2)에서만 사용할 수 있습니다.")
 
     if "pptx" in output_format.lower():
         return write_freeform_pptx(data, output_dir)

@@ -64,6 +64,12 @@ WEB_AI_SITES: dict[str, str] = {
 
 API_PROVIDERS: tuple[str, ...] = ("Gemini", "OpenAI", "Claude")
 
+SAVE_MODES: tuple[str, ...] = (
+    "새 파일로 저장 (원본 보호 - 기본값)",
+    "원본 파일에 직접 덮어쓰기 (양식 채우기 모드 전용)",
+    "기존 파일에 이어서 추가하기 (문서 끝부분에 새 섹션/슬라이드 병합)",
+)
+
 
 def _get_ui_font_family() -> str:
     """OS별로 한글 가독성이 좋은 기본 UI 폰트를 반환한다."""
@@ -102,6 +108,8 @@ class AIDocAutomationApp(ctk.CTk):
         self.current_project: ProjectSetupResult | None = None
         self.persona_map: dict[str, Path] = {}
         self.selected_template_path: Path | None = None
+        self.original_template_path: Path | None = None
+        self.append_target_path: Path | None = None
         self.detected_placeholders: list[str] = []
         self.template_analysis: TemplateAnalysisResult | None = None
         self._is_generating = False
@@ -110,6 +118,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.mode_var = ctk.StringVar(value="모드 1")
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
+        self.save_mode_var = ctk.StringVar(value=SAVE_MODES[0])
 
         initial_exec_mode = (
             self.app_config.exec_mode
@@ -563,9 +572,50 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.prompt_textbox.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="nsew")
 
+        # 저장 방식 선택 바
+        save_mode_row = ctk.CTkFrame(card, fg_color=("gray94", "gray20"), corner_radius=8)
+        save_mode_row.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
+        save_mode_row.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            save_mode_row,
+            text="저장 방식:",
+            font=self._font(size=12, weight="bold"),
+        ).grid(row=0, column=0, padx=(10, 8), pady=(6, 4), sticky="w")
+
+        self.save_mode_menu = ctk.CTkOptionMenu(
+            save_mode_row,
+            variable=self.save_mode_var,
+            values=list(SAVE_MODES),
+            height=28,
+            font=self._font(size=11),
+            command=self._on_save_mode_changed,
+        )
+        self.save_mode_menu.grid(row=0, column=1, columnspan=2, padx=(0, 10), pady=(6, 4), sticky="ew")
+
+        self.select_append_target_btn = ctk.CTkButton(
+            save_mode_row,
+            text="대상 파일 선택",
+            width=110,
+            height=26,
+            font=self._font(size=11, weight="bold"),
+            state="disabled",
+            command=self._on_select_append_target_file,
+        )
+        self.select_append_target_btn.grid(row=1, column=0, padx=(10, 8), pady=(0, 6), sticky="w")
+
+        self.append_target_label = ctk.CTkLabel(
+            save_mode_row,
+            text="이어서 추가할 대상: 없음 ('이어서 추가하기' 선택 시 활성화)",
+            font=self._font(size=11),
+            text_color=("gray45", "gray65"),
+            anchor="w",
+        )
+        self.append_target_label.grid(row=1, column=1, columnspan=2, padx=(0, 10), pady=(0, 6), sticky="ew")
+
         # 실행 방식(연동 모드) 선택 바
         exec_mode_row = ctk.CTkFrame(card, fg_color=("gray94", "gray20"), corner_radius=8)
-        exec_mode_row.grid(row=2, column=0, padx=14, pady=(0, 8), sticky="ew")
+        exec_mode_row.grid(row=3, column=0, padx=14, pady=(0, 6), sticky="ew")
         exec_mode_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -816,14 +866,49 @@ class AIDocAutomationApp(ctk.CTk):
             self.api_key_entry.insert(0, saved_key)
             self.direct_api_key_entry.insert(0, saved_key)
 
+    def _on_save_mode_changed(self, selected_save_mode: str) -> None:
+        is_append = selected_save_mode == SAVE_MODES[2]
+        self.select_append_target_btn.configure(state="normal" if is_append else "disabled")
+        if self.append_target_path is None:
+            hint = (
+                "이어서 추가할 대상: 없음 (파일을 선택해주세요)"
+                if is_append
+                else "이어서 추가할 대상: 없음 ('이어서 추가하기' 선택 시 활성화)"
+            )
+            self.append_target_label.configure(text=hint, text_color=("gray45", "gray65"))
+
+    def _on_select_append_target_file(self) -> None:
+        selected_path = filedialog.askopenfilename(
+            title="이어서 추가할 기존 문서 선택 (.docx / .pptx)",
+            filetypes=[
+                ("지원 문서 파일", "*.docx *.pptx"),
+                ("Word 문서", "*.docx"),
+                ("PowerPoint 문서", "*.pptx"),
+            ],
+        )
+        if not selected_path:
+            return
+
+        target = Path(selected_path)
+        self.append_target_path = target
+        self.append_target_label.configure(
+            text=f"이어서 추가할 대상: {target.name}",
+            text_color=("#1f6aa5", "#5dade2"),
+        )
+        if target.suffix.lower() == ".docx":
+            self.output_format_var.set("Word (.docx)")
+        elif target.suffix.lower() == ".pptx":
+            self.output_format_var.set("PPT (.pptx)")
+        self._append_log(f"이어서 추가할 대상 파일이 선택되었습니다: {target}")
+
     def _on_execution_mode_changed(self, selected_exec_mode: str) -> None:
         if selected_exec_mode == EXECUTION_MODES[0]:
             self.direct_exec_panel.grid_forget()
-            self.web_bridge_panel.grid(row=3, column=0, padx=14, pady=(0, 12), sticky="ew")
+            self.web_bridge_panel.grid(row=4, column=0, padx=14, pady=(0, 12), sticky="ew")
             return
 
         self.web_bridge_panel.grid_forget()
-        self.direct_exec_panel.grid(row=3, column=0, padx=14, pady=(0, 12), sticky="ew")
+        self.direct_exec_panel.grid(row=4, column=0, padx=14, pady=(0, 12), sticky="ew")
 
         for widget in (
             self.ollama_model_label,
@@ -1093,6 +1178,7 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"기본 페르소나 파일이 생성되었습니다: {created_list}")
 
         self.selected_template_path = None
+        self.original_template_path = None
         self.detected_placeholders = []
         self.template_analysis = None
         self.web_open_output_btn.configure(state="normal")
@@ -1160,6 +1246,7 @@ class AIDocAutomationApp(ctk.CTk):
             return
 
         self.selected_template_path = copied_template
+        self.original_template_path = Path(selected_path)
         self.template_analysis = analysis
         self.detected_placeholders = list(analysis.fields)
 
@@ -1549,8 +1636,8 @@ class AIDocAutomationApp(ctk.CTk):
 
         raw_response = self.ai_response_textbox.get("1.0", "end")
         mode = self.mode_var.get()
-        if mode == "모드 2" and self.selected_template_path is None:
-            messagebox.showwarning("양식 미선택", "모드 2에서는 먼저 양식 파일을 선택해주세요.")
+        save_mode = self.save_mode_var.get()
+        if not self._validate_save_mode_selection(mode, save_mode):
             return
 
         try:
@@ -1561,15 +1648,27 @@ class AIDocAutomationApp(ctk.CTk):
             )
             scan_mode = self.template_analysis.scan_mode if self.template_analysis else "tag"
             cell_mappings = self.template_analysis.cell_mappings if self.template_analysis else {}
+            target_template = (
+                self.original_template_path
+                if (save_mode == SAVE_MODES[1] and self.original_template_path is not None)
+                else self.selected_template_path
+            )
             saved_path = generate_document_file(
                 data=ai_data,
                 output_format=self.output_format_var.get(),
                 output_dir=self.current_project.subfolders["02_작성할_문서"],
                 mode=mode,
-                template_path=self.selected_template_path if mode == "모드 2" else None,
+                template_path=target_template if mode == "모드 2" else None,
                 scan_mode=scan_mode if mode == "모드 2" else "tag",
                 cell_mappings=cell_mappings if mode == "모드 2" else None,
+                save_mode=save_mode,
+                append_target_path=self.append_target_path,
             )
+        except PermissionError as exc:
+            err_msg = str(exc)
+            self._append_log(f"오류: 파일 잠금 - {err_msg}")
+            messagebox.showwarning("파일이 열려 있습니다", err_msg)
+            return
         except Exception as exc:
             err_msg = str(exc) or exc.__class__.__name__
             self._append_log(f"오류: 웹 AI 응답 변환 실패 - {err_msg}")
@@ -1584,12 +1683,34 @@ class AIDocAutomationApp(ctk.CTk):
             f"AI 답변을 바탕으로 문서가 생성되었습니다.\n\n저장 경로:\n{saved_path}",
         )
 
+    def _validate_save_mode_selection(self, mode: str, save_mode: str) -> bool:
+        if mode == "모드 2" and self.selected_template_path is None:
+            messagebox.showwarning("양식 미선택", "모드 2에서는 먼저 양식 파일을 선택해주세요.")
+            return False
+        if save_mode == SAVE_MODES[1] and mode != "모드 2":
+            messagebox.showwarning(
+                "저장 방식 확인",
+                "'원본 파일에 직접 덮어쓰기'는 양식 채우기 모드(모드 2)에서만 사용할 수 있습니다.",
+            )
+            return False
+        if save_mode == SAVE_MODES[2] and self.append_target_path is None:
+            messagebox.showwarning(
+                "대상 파일 미선택",
+                "'기존 파일에 이어서 추가하기'를 선택하셨습니다.\n[대상 파일 선택] 버튼으로 .docx 또는 .pptx 파일을 선택해주세요.",
+            )
+            return False
+        return True
+
     def _on_execute_document_generation(self) -> None:
         if self._is_generating:
             return
 
         payload = self._prepare_current_payload()
         if payload is None:
+            return
+
+        save_mode = self.save_mode_var.get()
+        if not self._validate_save_mode_selection(payload.mode, save_mode):  # type: ignore[attr-defined]
             return
 
         exec_mode = self.exec_mode_var.get()
@@ -1606,7 +1727,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         worker = threading.Thread(
             target=self._run_generation_worker,
-            args=(payload, exec_mode, api_provider, api_key, api_model, ollama_model),
+            args=(payload, exec_mode, api_provider, api_key, api_model, ollama_model, save_mode),
             daemon=True,
         )
         worker.start()
@@ -1619,6 +1740,7 @@ class AIDocAutomationApp(ctk.CTk):
         api_key: str,
         api_model: str,
         ollama_model: str,
+        save_mode: str,
     ) -> None:
         try:
             if exec_mode == EXECUTION_MODES[1]:
@@ -1642,19 +1764,27 @@ class AIDocAutomationApp(ctk.CTk):
 
             scan_mode = self.template_analysis.scan_mode if self.template_analysis else "tag"
             cell_mappings = self.template_analysis.cell_mappings if self.template_analysis else {}
+            target_template = (
+                self.original_template_path
+                if (save_mode == SAVE_MODES[1] and self.original_template_path is not None)
+                else payload.template_path  # type: ignore[attr-defined]
+            )
             saved_path = generate_document_file(
                 data=ai_data,
                 output_format=payload.output_format,  # type: ignore[attr-defined]
                 output_dir=payload.output_dir,  # type: ignore[attr-defined]
                 mode=payload.mode,  # type: ignore[attr-defined]
-                template_path=payload.template_path,  # type: ignore[attr-defined]
+                template_path=target_template,
                 scan_mode=scan_mode if payload.mode == "모드 2" else "tag",  # type: ignore[attr-defined]
                 cell_mappings=cell_mappings if payload.mode == "모드 2" else None,  # type: ignore[attr-defined]
+                save_mode=save_mode,
+                append_target_path=self.append_target_path,
             )
             self.after(0, lambda p=saved_path: self._on_generation_success(p))
         except Exception as exc:
             err_msg = str(exc) or exc.__class__.__name__
-            self.after(0, lambda msg=err_msg: self._on_generation_error(msg))
+            is_lock = isinstance(exc, PermissionError)
+            self.after(0, lambda msg=err_msg, lock=is_lock: self._on_generation_error(msg, lock))
 
     def _reset_execute_button_label(self) -> None:
         exec_mode = self.exec_mode_var.get()
@@ -1677,12 +1807,15 @@ class AIDocAutomationApp(ctk.CTk):
             f"문서가 성공적으로 생성되었습니다.\n\n저장 경로:\n{saved_path}",
         )
 
-    def _on_generation_error(self, error_message: str) -> None:
+    def _on_generation_error(self, error_message: str, is_permission_error: bool = False) -> None:
         self._is_generating = False
         self._reset_execute_button_label()
         self._set_progress("오류 발생 (대기 중)", active=False)
         self._append_log(f"오류: 문서 생성 실패 - {error_message}")
-        messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
+        if is_permission_error:
+            messagebox.showwarning("파일이 열려 있습니다", error_message)
+        else:
+            messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
 
 
 def main() -> None:
