@@ -12,5 +12,6 @@ __pycache__/
 venv/
 
 # 테스트용 생성 문서 및 OS 임시 파일
+*.log
 .DS_Store
 Thumbs.db
