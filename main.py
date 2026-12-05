@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from document_parser import ReferenceParseResult, parse_reference_folder
 from file_manager import (
     ProjectSetupResult,
     copy_reference_files,
@@ -759,6 +760,25 @@ class AIDocAutomationApp(ctk.CTk):
             messagebox.showerror("파일 열기 오류", f"페르소나 파일을 여는 중 오류가 발생했습니다:\n{exc}")
             self._append_log(f"오류: 페르소나 파일 열기 실패 ({exc})")
 
+    def _parse_and_log_references(self, reference_dir: Path) -> ReferenceParseResult:
+        parse_res = parse_reference_folder(reference_dir)
+        success_items = [
+            f"{info.file_name} ({info.char_count:,}자)"
+            for info in parse_res.parsed_files
+            if info.success
+        ]
+        if success_items:
+            self._append_log(
+                f"파싱 완료: {', '.join(success_items)} (총 {parse_res.total_chars:,}자)"
+            )
+        else:
+            self._append_log("안내: '01_참고자료' 폴더에 파싱할 지원 파일이 없습니다.")
+
+        for failed in parse_res.failed_files:
+            self._append_log(f"파싱 실패 ({failed.file_name}): {failed.error}")
+
+        return parse_res
+
     def _on_generate_prompt(self) -> None:
         if self.current_project is None:
             warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
@@ -771,7 +791,15 @@ class AIDocAutomationApp(ctk.CTk):
         selected_name = self.persona_var.get()
         persona_path = self.persona_map.get(selected_name)
         user_topic = self.topic_textbox.get("1.0", "end")
-        reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
+        reference_dir = self.current_project.subfolders["01_참고자료"]
+        reference_files = list_reference_files(reference_dir)
+
+        parse_res = self._parse_and_log_references(reference_dir)
+        reference_summary = (
+            f"[참고자료 본문 첨부됨: 총 {parse_res.success_count}개 파일, 약 {parse_res.total_chars:,}자]"
+            if parse_res.success_count > 0
+            else None
+        )
 
         if mode == "모드 2":
             if self.selected_template_path is None:
@@ -796,6 +824,7 @@ class AIDocAutomationApp(ctk.CTk):
                     reference_files=reference_files,
                     persona_name=selected_name if persona_path is not None else None,
                     persona_content=persona_content,
+                    reference_summary=reference_summary,
                 )
             except ValueError as exc:
                 messagebox.showwarning("양식 확인", str(exc))
@@ -807,7 +836,7 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(
                 f"[모드 2] 양식 채우기 프롬프트가 생성되었습니다. "
                 f"(양식: {self.selected_template_path.name}, 항목: {len(self.detected_placeholders)}개, "
-                f"참고자료: {len(reference_files)}개)"
+                f"참고자료: {parse_res.success_count}개)"
             )
             return
 
@@ -823,6 +852,7 @@ class AIDocAutomationApp(ctk.CTk):
                 persona_content=persona_content,
                 user_topic=user_topic,
                 reference_files=reference_files,
+                reference_summary=reference_summary,
             )
         except ValueError as exc:
             messagebox.showwarning("입력 확인", str(exc))
@@ -837,7 +867,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.prompt_textbox.insert("1.0", generated)
         self._append_log(
             f"[모드 1] 프롬프트가 자동 생성되었습니다. (형식: {self.output_format_var.get()}, "
-            f"페르소나: {selected_name}, 참고자료: {len(reference_files)}개)"
+            f"페르소나: {selected_name}, 참고자료: {parse_res.success_count}개)"
         )
 
     def _on_execute_document_generation(self) -> None:
@@ -849,8 +879,10 @@ class AIDocAutomationApp(ctk.CTk):
 
         mode = self.mode_var.get()
         final_prompt = self.prompt_textbox.get("1.0", "end")
-        reference_files = list_reference_files(self.current_project.subfolders["01_참고자료"])
+        reference_dir = self.current_project.subfolders["01_참고자료"]
+        reference_files = list_reference_files(reference_dir)
         output_dir = self.current_project.subfolders["02_작성할_문서"]
+        parse_res = self._parse_and_log_references(reference_dir)
 
         try:
             payload = prepare_execution_payload(
@@ -861,6 +893,7 @@ class AIDocAutomationApp(ctk.CTk):
                 mode=mode,
                 template_path=self.selected_template_path if mode == "모드 2" else None,
                 placeholders=self.detected_placeholders if mode == "모드 2" else [],
+                parsed_reference_text=parse_res.combined_text,
             )
         except ValueError as exc:
             messagebox.showwarning("프롬프트 확인", str(exc))
@@ -880,7 +913,10 @@ class AIDocAutomationApp(ctk.CTk):
             self._append_log(f"• 채울 항목 ({len(payload.placeholders)}개): {', '.join(payload.placeholders)}")
         self._append_log(f"• 저장 대상 폴더: {payload.output_dir}")
         self._append_log(f"• 연결된 참고자료 경로 ({len(payload.reference_files)}개): {ref_paths_text}")
-        self._append_log(f"• 확정된 최종 프롬프트:\n{payload.final_prompt}")
+        self._append_log(
+            f"• 결합된 AI 전달용 전체 프롬프트 길이: {len(payload.full_prompt):,}자 "
+            f"(참고자료 본문 {len(payload.parsed_reference_text):,}자 포함)"
+        )
         self._append_log("================================================")
 
         messagebox.showinfo(

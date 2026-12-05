@@ -67,6 +67,8 @@ class DocumentExecutionPayload:
     mode: str = "모드 1"
     template_path: Path | None = None
     placeholders: list[str] = field(default_factory=list)
+    parsed_reference_text: str = ""
+    full_prompt: str = ""
 
 
 def ensure_default_personas(persona_dir: Path) -> list[str]:
@@ -126,8 +128,9 @@ def build_prompt(
     persona_content: str,
     user_topic: str,
     reference_files: list[Path],
+    reference_summary: str | None = None,
 ) -> str:
-    """출력 형식, 페르소나 규칙, 사용자 요구사항, 참고자료 목록을 조합해 프롬프트를 생성한다."""
+    """출력 형식, 페르소나 규칙, 사용자 요구사항, 참고자료 요약을 조합해 프롬프트를 생성한다."""
     cleaned_topic = user_topic.strip()
     if not cleaned_topic:
         raise ValueError("작성할 문서 주제 및 핵심 요구사항을 입력해주세요.")
@@ -136,6 +139,10 @@ def build_prompt(
         ref_lines = "\n".join(f"- {path.name}" for path in reference_files)
     else:
         ref_lines = "- (첨부된 참고자료 없음)"
+
+    ref_section_lines = [ref_lines]
+    if reference_summary:
+        ref_section_lines.append(reference_summary)
 
     prompt_sections = [
         "[문서 생성 요청]",
@@ -146,7 +153,7 @@ def build_prompt(
         cleaned_topic,
         "",
         "[참고자료 파일 목록 (01_참고자료)]",
-        ref_lines,
+        *ref_section_lines,
         "",
         "[페르소나 및 문서 작성 규칙]",
         persona_content.strip() if persona_content.strip() else "(지정된 페르소나 규칙 없음)",
@@ -166,6 +173,7 @@ def build_template_fill_prompt(
     reference_files: list[Path],
     persona_name: str | None = None,
     persona_content: str = "",
+    reference_summary: str | None = None,
 ) -> str:
     """양식 채우기(모드 2)용 JSON 응답 구조화 프롬프트를 생성한다."""
     if not placeholders:
@@ -176,6 +184,10 @@ def build_template_fill_prompt(
         if reference_files
         else "- (첨부된 참고자료 없음)"
     )
+    ref_section_lines = [ref_lines]
+    if reference_summary:
+        ref_section_lines.append(reference_summary)
+
     tag_lines = "\n".join(f"- {{{{{tag}}}}}" for tag in placeholders)
     json_skeleton = json.dumps(
         {tag: f"<{tag}에 들어갈 내용 작성>" for tag in placeholders},
@@ -197,7 +209,7 @@ def build_template_fill_prompt(
         user_topic.strip() if user_topic.strip() else "(별도 추가 요구사항 없음 - 참고자료 중심으로 작성)",
         "",
         "[참고자료 파일 목록 (01_참고자료)]",
-        ref_lines,
+        *ref_section_lines,
     ]
 
     if persona_content.strip():
@@ -229,11 +241,18 @@ def prepare_execution_payload(
     mode: str = "모드 1",
     template_path: Path | None = None,
     placeholders: list[str] | None = None,
+    parsed_reference_text: str = "",
 ) -> DocumentExecutionPayload:
-    """실행 직전 최종 프롬프트와 참고자료 경로를 검증하고 실행 페이로드를 생성한다."""
+    """실행 직전 최종 프롬프트와 추출된 참고자료 전체 본문을 결합해 실행 페이로드를 생성한다."""
     cleaned_prompt = final_prompt.strip()
     if not cleaned_prompt:
         raise ValueError("실행할 프롬프트가 비어 있습니다. 먼저 프롬프트를 생성하거나 입력해주세요.")
+
+    cleaned_ref_text = parsed_reference_text.strip()
+    if cleaned_ref_text:
+        full_prompt = f"{cleaned_prompt}\n\n[참고자료 전체 본문]\n{cleaned_ref_text}"
+    else:
+        full_prompt = cleaned_prompt
 
     return DocumentExecutionPayload(
         output_format=output_format,
@@ -243,4 +262,6 @@ def prepare_execution_payload(
         mode=mode,
         template_path=template_path,
         placeholders=list(placeholders or []),
+        parsed_reference_text=cleaned_ref_text,
+        full_prompt=full_prompt,
     )
