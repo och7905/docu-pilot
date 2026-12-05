@@ -33,6 +33,7 @@ from doc_writer import generate_document_file
 from document_parser import ReferenceParseResult, parse_reference_folder
 from file_manager import (
     ProjectSetupResult,
+    connect_existing_project,
     copy_reference_files,
     copy_template_file,
     create_or_connect_project,
@@ -316,7 +317,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, columnspan=2, padx=14, pady=(12, 6), sticky="w")
+        section_title.grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 6), sticky="w")
 
         self.project_entry = ctk.CTkEntry(
             card,
@@ -324,18 +325,31 @@ class AIDocAutomationApp(ctk.CTk):
             height=36,
             font=self._font(size=13),
         )
-        self.project_entry.grid(row=1, column=0, padx=(14, 8), pady=(0, 8), sticky="ew")
+        self.project_entry.grid(row=1, column=0, padx=(14, 6), pady=(0, 8), sticky="ew")
         self.project_entry.bind("<Return>", lambda _event: self._on_create_project_folder())
 
         self.create_folder_btn = ctk.CTkButton(
             card,
             text="작업 폴더 생성",
-            width=120,
+            width=105,
             height=36,
-            font=self._font(size=13, weight="bold"),
+            font=self._font(size=12, weight="bold"),
             command=self._on_create_project_folder,
         )
-        self.create_folder_btn.grid(row=1, column=1, padx=(0, 14), pady=(0, 8), sticky="e")
+        self.create_folder_btn.grid(row=1, column=1, padx=(0, 6), pady=(0, 8), sticky="e")
+
+        self.connect_folder_btn = ctk.CTkButton(
+            card,
+            text="기존 폴더 연결",
+            width=105,
+            height=36,
+            font=self._font(size=12, weight="bold"),
+            fg_color=("gray75", "gray30"),
+            text_color=("gray10", "gray90"),
+            hover_color=("gray65", "gray40"),
+            command=self._on_connect_existing_folder,
+        )
+        self.connect_folder_btn.grid(row=1, column=2, padx=(0, 14), pady=(0, 8), sticky="e")
 
         self.project_status_label = ctk.CTkLabel(
             card,
@@ -346,7 +360,7 @@ class AIDocAutomationApp(ctk.CTk):
             wraplength=340,
             justify="left",
         )
-        self.project_status_label.grid(row=2, column=0, columnspan=2, padx=14, pady=(0, 12), sticky="w")
+        self.project_status_label.grid(row=2, column=0, columnspan=3, padx=14, pady=(0, 12), sticky="w")
 
     def _build_reference_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(parent, corner_radius=12)
@@ -1144,6 +1158,48 @@ class AIDocAutomationApp(ctk.CTk):
         if getattr(event, "widget", None) is self and self.current_project is not None:
             self._refresh_persona_list(silent=True)
 
+    def _apply_connected_project(self, result: ProjectSetupResult) -> None:
+        self.current_project = result
+        self.project_entry.delete(0, "end")
+        self.project_entry.insert(0, result.project_name)
+        self.project_status_label.configure(
+            text=f"연결된 프로젝트: {result.root_path}",
+            text_color=("#1f6aa5", "#5dade2"),
+        )
+        self.selected_template_path = None
+        self.original_template_path = None
+        self.detected_placeholders = []
+        self.template_analysis = None
+        self.web_open_output_btn.configure(state="normal")
+        self.direct_open_output_btn.configure(state="normal")
+        self._update_template_status_ui()
+        self._refresh_reference_list()
+        self._refresh_persona_list()
+        self._persist_current_config()
+
+    def _on_connect_existing_folder(self) -> None:
+        selected_dir = filedialog.askdirectory(title="연결할 기존 작업 폴더 선택")
+        if not selected_dir:
+            return
+
+        try:
+            result = connect_existing_project(selected_dir)
+        except (NotADirectoryError, OSError) as exc:
+            messagebox.showerror("폴더 연결 오류", f"기존 폴더를 연결하는 중 오류가 발생했습니다:\n{exc}")
+            self._append_log(f"오류: 기존 폴더 연결 실패 ({exc})")
+            return
+
+        self._apply_connected_project(result)
+        self._append_log(f"기존 폴더에 연결되었습니다: {result.root_path}")
+        if result.created_subfolders:
+            self._append_log(
+                f"누락된 하위 폴더가 자동 생성되었습니다: {', '.join(result.created_subfolders)}"
+            )
+        if result.created_personas:
+            self._append_log(
+                f"누락된 기본 페르소나 파일이 생성되었습니다: {', '.join(result.created_personas)}"
+            )
+
     def _on_create_project_folder(self) -> None:
         raw_name = self.project_entry.get()
         try:
@@ -1156,12 +1212,6 @@ class AIDocAutomationApp(ctk.CTk):
             messagebox.showerror("폴더 생성 오류", f"폴더를 생성하는 중 오류가 발생했습니다:\n{exc}")
             self._append_log(f"오류: 폴더 생성 실패 ({exc})")
             return
-
-        self.current_project = result
-        self.project_status_label.configure(
-            text=f"연결된 프로젝트: {result.root_path}",
-            text_color=("#1f6aa5", "#5dade2"),
-        )
 
         if result.already_existed:
             msg = f"이미 존재하는 '{result.project_name}' 폴더에 연결되었습니다. (기존 파일 유지)"
@@ -1177,16 +1227,7 @@ class AIDocAutomationApp(ctk.CTk):
             created_list = ", ".join(result.created_personas)
             self._append_log(f"기본 페르소나 파일이 생성되었습니다: {created_list}")
 
-        self.selected_template_path = None
-        self.original_template_path = None
-        self.detected_placeholders = []
-        self.template_analysis = None
-        self.web_open_output_btn.configure(state="normal")
-        self.direct_open_output_btn.configure(state="normal")
-        self._update_template_status_ui()
-        self._refresh_reference_list()
-        self._refresh_persona_list()
-        self._persist_current_config()
+        self._apply_connected_project(result)
 
     def _on_mode_changed(self) -> None:
         is_template_mode = self.mode_var.get() == "모드 2"

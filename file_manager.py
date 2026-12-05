@@ -89,11 +89,34 @@ def validate_project_name(name: str) -> str:
     return cleaned
 
 
+def _initialize_project_structure(root_path: Path, already_existed: bool) -> ProjectSetupResult:
+    """프로젝트 루트 폴더 내부에 필수 하위 폴더 4개와 기본 페르소나를 초기화한다."""
+    subfolders: dict[str, Path] = {}
+    created_subfolders: list[str] = []
+    for folder_name in SUBFOLDER_NAMES:
+        sub_path = root_path / folder_name
+        if not sub_path.exists():
+            sub_path.mkdir(parents=True, exist_ok=True)
+            created_subfolders.append(folder_name)
+        subfolders[folder_name] = sub_path
+
+    created_personas = ensure_default_personas(subfolders["00_페르소나_설정"])
+
+    return ProjectSetupResult(
+        project_name=root_path.name,
+        root_path=root_path,
+        subfolders=subfolders,
+        already_existed=already_existed,
+        created_subfolders=created_subfolders,
+        created_personas=created_personas,
+    )
+
+
 def create_or_connect_project(
     project_name: str,
     base_dir: Path | None = None,
 ) -> ProjectSetupResult:
-    """바탕화면에 프로젝트 루트 폴더와 3개의 하위 폴더를 생성하거나 기존 폴더에 연결한다."""
+    """바탕화면에 프로젝트 루트 폴더와 4개의 하위 폴더를 생성하거나 기존 폴더에 연결한다."""
     valid_name = validate_project_name(project_name)
     desktop_dir = base_dir if base_dir is not None else get_desktop_path()
     if not desktop_dir.exists():
@@ -107,25 +130,16 @@ def create_or_connect_project(
     if not already_existed:
         root_path.mkdir(parents=True, exist_ok=True)
 
-    subfolders: dict[str, Path] = {}
-    created_subfolders: list[str] = []
-    for folder_name in SUBFOLDER_NAMES:
-        sub_path = root_path / folder_name
-        if not sub_path.exists():
-            sub_path.mkdir(parents=True, exist_ok=True)
-            created_subfolders.append(folder_name)
-        subfolders[folder_name] = sub_path
+    return _initialize_project_structure(root_path=root_path, already_existed=already_existed)
 
-    created_personas = ensure_default_personas(subfolders["00_페르소나_설정"])
 
-    return ProjectSetupResult(
-        project_name=valid_name,
-        root_path=root_path,
-        subfolders=subfolders,
-        already_existed=already_existed,
-        created_subfolders=created_subfolders,
-        created_personas=created_personas,
-    )
+def connect_existing_project(folder_path: str | Path) -> ProjectSetupResult:
+    """PC에 이미 존재하는 기존 폴더를 선택해 프로젝트로 연결하고 누락된 하위 폴더·페르소나만 보완한다."""
+    target = Path(folder_path).resolve()
+    if not target.exists() or not target.is_dir():
+        raise NotADirectoryError(f"유효한 폴더 경로가 아닙니다: {folder_path}")
+
+    return _initialize_project_structure(root_path=target, already_existed=True)
 
 
 def _resolve_unique_destination(dest_dir: Path, filename: str) -> Path:
