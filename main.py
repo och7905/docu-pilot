@@ -1,4 +1,4 @@
-"""AI 문서 자동화 데스크톱 프로그램 - 2단계 프로토타입 GUI."""
+"""AI 문서 자동화 데스크톱 프로그램 - 웹 AI 브릿지 / 로컬 AI / API 직접 연결 지원."""
 
 from __future__ import annotations
 
@@ -9,12 +9,17 @@ import subprocess
 import sys
 import threading
 from tkinter import filedialog, messagebox
+import webbrowser
 
 import customtkinter as ctk
 
 from ai_generator import (
+    DEFAULT_OLLAMA_MODEL,
+    build_ai_request_prompt,
     generate_document_json,
+    generate_document_json_ollama,
     load_saved_api_key,
+    parse_ai_json_response,
     save_api_key_to_env,
 )
 from doc_writer import generate_document_file
@@ -37,6 +42,18 @@ from prompt_builder import (
     read_persona_content,
 )
 from template_parser import extract_placeholders
+
+EXECUTION_MODES: tuple[str, ...] = (
+    "웹 AI 연동 (무료/구독 계정 사용 - 추천)",
+    "로컬 AI (Ollama - 오프라인 무료)",
+    "API 키 직접 연결 (개발자/고급)",
+)
+
+WEB_AI_SITES: dict[str, str] = {
+    "Gemini 웹": "https://gemini.google.com/",
+    "ChatGPT 웹": "https://chatgpt.com/",
+    "Claude 웹": "https://claude.ai/",
+}
 
 
 def _get_ui_font_family() -> str:
@@ -72,20 +89,24 @@ class AIDocAutomationApp(ctk.CTk):
         self.selected_template_path: Path | None = None
         self.detected_placeholders: list[str] = []
         self._is_generating = False
+        self._api_drawer_open = False
 
         self.mode_var = ctk.StringVar(value="모드 1")
         self.output_format_var = ctk.StringVar(value="Word (.docx)")
         self.persona_var = ctk.StringVar(value="프로젝트를 먼저 연결하세요")
+        self.exec_mode_var = ctk.StringVar(value=EXECUTION_MODES[0])
+        self.web_ai_site_var = ctk.StringVar(value="Gemini 웹")
 
-        self.title("AI 문서 자동화 도우미")
-        self.geometry("1000x820")
-        self.minsize(920, 740)
+        self.title("AI 문서 자동화 도우미 (웹 AI 브릿지 지원)")
+        self.geometry("1040x860")
+        self.minsize(940, 760)
 
         self.grid_columnconfigure(0, weight=4, uniform="col")
         self.grid_columnconfigure(1, weight=6, uniform="col")
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         self._build_header()
+        self._build_api_drawer()
         self._build_left_column()
         self._build_right_column()
         self._build_log_section()
@@ -94,14 +115,14 @@ class AIDocAutomationApp(ctk.CTk):
 
         desktop_path = get_desktop_path()
         self._append_log(f"프로그램이 준비되었습니다. (기본 바탕화면 경로: {desktop_path})")
-        self._append_log("좌측 상단에서 프로젝트 이름을 입력하고 [작업 폴더 생성]을 눌러주세요.")
+        self._append_log("기본 모드: '웹 AI 연동' (API 키 없이 무료/구독 웹 AI로 문서를 생성할 수 있습니다)")
 
     def _font(self, size: int = 13, weight: str = "normal") -> ctk.CTkFont:
         return ctk.CTkFont(family=self.font_family, size=size, weight=weight)
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=2, padx=20, pady=(12, 6), sticky="ew")
+        header.grid(row=0, column=0, columnspan=2, padx=20, pady=(12, 4), sticky="ew")
         header.grid_columnconfigure(0, weight=1)
 
         title_label = ctk.CTkLabel(
@@ -115,36 +136,18 @@ class AIDocAutomationApp(ctk.CTk):
         right_controls = ctk.CTkFrame(header, fg_color="transparent")
         right_controls.grid(row=0, column=1, sticky="e")
 
-        api_label = ctk.CTkLabel(
+        self.api_toggle_btn = ctk.CTkButton(
             right_controls,
-            text="Gemini API Key:",
-            font=self._font(size=12, weight="bold"),
-        )
-        api_label.pack(side="left", padx=(0, 6))
-
-        self.api_key_entry = ctk.CTkEntry(
-            right_controls,
-            placeholder_text="AIza... (.env 자동 로드)",
-            width=210,
-            height=30,
-            show="*",
-            font=self._font(size=12),
-        )
-        self.api_key_entry.pack(side="left", padx=(0, 6))
-
-        saved_key = load_saved_api_key()
-        if saved_key:
-            self.api_key_entry.insert(0, saved_key)
-
-        self.save_api_btn = ctk.CTkButton(
-            right_controls,
-            text="키 저장",
-            width=64,
+            text="고급 설정: API 직접 연결",
+            width=165,
             height=30,
             font=self._font(size=12),
-            command=self._on_save_api_key,
+            fg_color=("gray82", "gray28"),
+            text_color=("gray15", "gray90"),
+            hover_color=("gray72", "gray36"),
+            command=self._toggle_api_drawer,
         )
-        self.save_api_btn.pack(side="left", padx=(0, 14))
+        self.api_toggle_btn.pack(side="left", padx=(0, 12))
 
         self.theme_switch = ctk.CTkSwitch(
             right_controls,
@@ -154,9 +157,50 @@ class AIDocAutomationApp(ctk.CTk):
         )
         self.theme_switch.pack(side="left")
 
+    def _build_api_drawer(self) -> None:
+        self.api_drawer = ctk.CTkFrame(self, corner_radius=10, fg_color=("gray92", "gray20"))
+        self.api_drawer.grid_columnconfigure(1, weight=1)
+
+        api_label = ctk.CTkLabel(
+            self.api_drawer,
+            text="Gemini API Key (개발자/고급 전용):",
+            font=self._font(size=12, weight="bold"),
+        )
+        api_label.grid(row=0, column=0, padx=(14, 8), pady=8, sticky="w")
+
+        self.api_key_entry = ctk.CTkEntry(
+            self.api_drawer,
+            placeholder_text="AIza... (.env 파일에서 자동 로드)",
+            height=30,
+            show="*",
+            font=self._font(size=12),
+        )
+        self.api_key_entry.grid(row=0, column=1, padx=(0, 8), pady=8, sticky="ew")
+
+        saved_key = load_saved_api_key()
+        if saved_key:
+            self.api_key_entry.insert(0, saved_key)
+
+        self.save_api_btn = ctk.CTkButton(
+            self.api_drawer,
+            text="키 저장 (.env)",
+            width=100,
+            height=30,
+            font=self._font(size=12),
+            command=self._on_save_api_key,
+        )
+        self.save_api_btn.grid(row=0, column=2, padx=(0, 14), pady=8, sticky="e")
+
+    def _toggle_api_drawer(self) -> None:
+        self._api_drawer_open = not self._api_drawer_open
+        if self._api_drawer_open:
+            self.api_drawer.grid(row=1, column=0, columnspan=2, padx=20, pady=(0, 6), sticky="ew")
+        else:
+            self.api_drawer.grid_forget()
+
     def _build_left_column(self) -> None:
         left_frame = ctk.CTkFrame(self, fg_color="transparent")
-        left_frame.grid(row=1, column=0, padx=(20, 8), pady=4, sticky="nsew")
+        left_frame.grid(row=2, column=0, padx=(20, 8), pady=4, sticky="nsew")
         left_frame.grid_columnconfigure(0, weight=1)
         left_frame.grid_rowconfigure(1, weight=1)
 
@@ -165,12 +209,12 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _build_right_column(self) -> None:
         right_frame = ctk.CTkFrame(self, fg_color="transparent")
-        right_frame.grid(row=1, column=1, padx=(8, 20), pady=4, sticky="nsew")
+        right_frame.grid(row=2, column=1, padx=(8, 20), pady=4, sticky="nsew")
         right_frame.grid_columnconfigure(0, weight=1)
         right_frame.grid_rowconfigure(1, weight=1)
 
         self._build_doc_settings_section(right_frame)
-        self._build_prompt_section(right_frame)
+        self._build_prompt_and_exec_section(right_frame)
 
     def _build_project_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(parent, corner_radius=12)
@@ -210,7 +254,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             text_color=("gray40", "gray70"),
             anchor="w",
-            wraplength=330,
+            wraplength=340,
             justify="left",
         )
         self.project_status_label.grid(row=2, column=0, columnspan=2, padx=14, pady=(0, 12), sticky="w")
@@ -259,20 +303,12 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=14, weight="bold"),
             anchor="w",
         )
-        section_title.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="w")
+        section_title.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="w")
 
         # 작성 방식 선택 (모드 1 / 모드 2)
         mode_frame = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray94", "gray20"))
-        mode_frame.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
+        mode_frame.grid(row=1, column=0, padx=14, pady=(0, 6), sticky="ew")
         mode_frame.grid_columnconfigure(0, weight=1)
-
-        mode_title = ctk.CTkLabel(
-            mode_frame,
-            text="작성 방식 선택",
-            font=self._font(size=12, weight="bold"),
-            anchor="w",
-        )
-        mode_title.grid(row=0, column=0, padx=10, pady=(6, 2), sticky="w")
 
         mode1_radio = ctk.CTkRadioButton(
             mode_frame,
@@ -282,7 +318,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             command=self._on_mode_changed,
         )
-        mode1_radio.grid(row=1, column=0, padx=10, pady=2, sticky="w")
+        mode1_radio.grid(row=0, column=0, padx=10, pady=(6, 2), sticky="w")
 
         mode2_radio = ctk.CTkRadioButton(
             mode_frame,
@@ -292,32 +328,32 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12),
             command=self._on_mode_changed,
         )
-        mode2_radio.grid(row=2, column=0, padx=10, pady=(2, 8), sticky="w")
+        mode2_radio.grid(row=1, column=0, padx=10, pady=(2, 6), sticky="w")
 
-        # 양식 파일 선택 및 감지된 {{태그}} 표시 영역 (모드 2 활성화)
+        # 양식 파일 선택 영역
         template_frame = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray95", "gray18"))
-        template_frame.grid(row=2, column=0, padx=14, pady=(0, 8), sticky="ew")
+        template_frame.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
         template_frame.grid_columnconfigure(1, weight=1)
 
         self.select_template_btn = ctk.CTkButton(
             template_frame,
             text="양식 파일 선택",
-            width=120,
-            height=30,
+            width=110,
+            height=28,
             font=self._font(size=12, weight="bold"),
             state="disabled",
             command=self._on_select_template_file,
         )
-        self.select_template_btn.grid(row=0, column=0, padx=(10, 8), pady=(8, 4), sticky="w")
+        self.select_template_btn.grid(row=0, column=0, padx=(10, 8), pady=(6, 2), sticky="w")
 
         self.template_name_label = ctk.CTkLabel(
             template_frame,
             text="선택된 양식: 없음 (모드 2 선택 시 활성화)",
-            font=self._font(size=12),
+            font=self._font(size=11),
             text_color=("gray40", "gray70"),
             anchor="w",
         )
-        self.template_name_label.grid(row=0, column=1, padx=(0, 10), pady=(8, 4), sticky="ew")
+        self.template_name_label.grid(row=0, column=1, padx=(0, 10), pady=(6, 2), sticky="ew")
 
         self.template_tags_label = ctk.CTkLabel(
             template_frame,
@@ -325,58 +361,46 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=11),
             text_color=("gray45", "gray65"),
             anchor="w",
-            wraplength=500,
+            wraplength=520,
             justify="left",
         )
-        self.template_tags_label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 8), sticky="ew")
+        self.template_tags_label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 6), sticky="ew")
 
-        # 출력 문서 형식 선택
+        # 출력 형식 + 페르소나 선택
         format_row = ctk.CTkFrame(card, fg_color="transparent")
         format_row.grid(row=3, column=0, padx=14, pady=(0, 6), sticky="ew")
 
-        format_label = ctk.CTkLabel(
+        ctk.CTkLabel(
             format_row,
             text="출력 형식:",
-            font=self._font(size=13, weight="bold"),
-        )
-        format_label.pack(side="left", padx=(0, 14))
+            font=self._font(size=12, weight="bold"),
+        ).pack(side="left", padx=(0, 12))
 
-        word_radio = ctk.CTkRadioButton(
+        ctk.CTkRadioButton(
             format_row,
             text="Word (.docx)",
             variable=self.output_format_var,
             value="Word (.docx)",
-            font=self._font(size=13),
-        )
-        word_radio.pack(side="left", padx=(0, 16))
+            font=self._font(size=12),
+        ).pack(side="left", padx=(0, 14))
 
-        ppt_radio = ctk.CTkRadioButton(
+        ctk.CTkRadioButton(
             format_row,
             text="PPT (.pptx)",
             variable=self.output_format_var,
             value="PPT (.pptx)",
-            font=self._font(size=13),
-        )
-        ppt_radio.pack(side="left")
-
-        # 페르소나 선택 및 직접 열기
-        persona_label = ctk.CTkLabel(
-            card,
-            text="페르소나(문서 규칙) 선택 (00_페르소나_설정)",
-            font=self._font(size=12, weight="bold"),
-            anchor="w",
-        )
-        persona_label.grid(row=4, column=0, padx=14, pady=(2, 4), sticky="w")
+            font=self._font(size=12),
+        ).pack(side="left")
 
         persona_row = ctk.CTkFrame(card, fg_color="transparent")
-        persona_row.grid(row=5, column=0, padx=14, pady=(0, 8), sticky="ew")
+        persona_row.grid(row=4, column=0, padx=14, pady=(0, 6), sticky="ew")
         persona_row.grid_columnconfigure(0, weight=1)
 
         self.persona_dropdown = ctk.CTkOptionMenu(
             persona_row,
             variable=self.persona_var,
             values=["프로젝트를 먼저 연결하세요"],
-            height=32,
+            height=30,
             font=self._font(size=12),
             state="disabled",
         )
@@ -385,9 +409,9 @@ class AIDocAutomationApp(ctk.CTk):
         self.refresh_persona_btn = ctk.CTkButton(
             persona_row,
             text="새로고침",
-            width=72,
-            height=32,
-            font=self._font(size=12),
+            width=68,
+            height=30,
+            font=self._font(size=11),
             fg_color=("gray75", "gray30"),
             text_color=("gray10", "gray90"),
             hover_color=("gray65", "gray40"),
@@ -397,64 +421,54 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.open_persona_btn = ctk.CTkButton(
             persona_row,
-            text="페르소나 파일 직접 열기/수정",
-            width=165,
-            height=32,
-            font=self._font(size=12, weight="bold"),
+            text="페르소나 열기/수정",
+            width=130,
+            height=30,
+            font=self._font(size=11, weight="bold"),
             command=self._on_open_persona_file,
         )
         self.open_persona_btn.grid(row=0, column=2)
 
         # 주제 및 핵심 요구사항 입력
-        topic_label = ctk.CTkLabel(
+        ctk.CTkLabel(
             card,
-            text="작성할 문서 주제 및 핵심 요구사항",
-            font=self._font(size=12, weight="bold"),
+            text="작성할 문서 주제 및 핵심 요구사항 (예: 참고자료를 바탕으로 2026년 사업 기획서 초안 작성)",
+            font=self._font(size=11, weight="bold"),
             anchor="w",
-        )
-        topic_label.grid(row=6, column=0, padx=14, pady=(2, 2), sticky="w")
-
-        topic_hint = ctk.CTkLabel(
-            card,
-            text="예: 참고자료를 바탕으로 2026년 신규 사업 기획서 초안을 작성해줘",
-            font=self._font(size=11),
-            text_color=("gray45", "gray65"),
-            anchor="w",
-        )
-        topic_hint.grid(row=7, column=0, padx=14, pady=(0, 4), sticky="w")
+        ).grid(row=5, column=0, padx=14, pady=(0, 2), sticky="w")
 
         self.topic_textbox = ctk.CTkTextbox(
             card,
-            height=64,
+            height=52,
             font=self._font(size=12),
             corner_radius=8,
             wrap="word",
         )
-        self.topic_textbox.grid(row=8, column=0, padx=14, pady=(0, 12), sticky="ew")
+        self.topic_textbox.grid(row=6, column=0, padx=14, pady=(0, 10), sticky="ew")
 
-    def _build_prompt_section(self, parent: ctk.CTkFrame) -> None:
+    def _build_prompt_and_exec_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(parent, corner_radius=12)
         card.grid(row=1, column=0, sticky="nsew")
         card.grid_columnconfigure(0, weight=1)
         card.grid_rowconfigure(1, weight=1)
 
+        # 프롬프트 미리보기 헤더
         top_bar = ctk.CTkFrame(card, fg_color="transparent")
-        top_bar.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="ew")
+        top_bar.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="ew")
         top_bar.grid_columnconfigure(0, weight=1)
 
-        section_title = ctk.CTkLabel(
+        ctk.CTkLabel(
             top_bar,
-            text="4. 프롬프트 미리보기 및 수정",
+            text="4. 프롬프트 미리보기 & AI 실행",
             font=self._font(size=14, weight="bold"),
             anchor="w",
-        )
-        section_title.grid(row=0, column=0, sticky="w")
+        ).grid(row=0, column=0, sticky="w")
 
         self.generate_prompt_btn = ctk.CTkButton(
             top_bar,
             text="프롬프트 자동 생성",
-            width=140,
-            height=32,
+            width=135,
+            height=30,
             font=self._font(size=12, weight="bold"),
             command=self._on_generate_prompt,
         )
@@ -462,27 +476,141 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.prompt_textbox = ctk.CTkTextbox(
             card,
-            font=self._font(size=12),
+            height=95,
+            font=self._font(size=11),
             corner_radius=8,
             wrap="word",
         )
         self.prompt_textbox.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="nsew")
 
-        bottom_bar = ctk.CTkFrame(card, fg_color="transparent")
-        bottom_bar.grid(row=2, column=0, padx=14, pady=(0, 12), sticky="ew")
-        bottom_bar.grid_columnconfigure(0, weight=1)
+        # 실행 방식(연동 모드) 선택 바
+        exec_mode_row = ctk.CTkFrame(card, fg_color=("gray94", "gray20"), corner_radius=8)
+        exec_mode_row.grid(row=2, column=0, padx=14, pady=(0, 8), sticky="ew")
+        exec_mode_row.grid_columnconfigure(1, weight=1)
 
-        hint_label = ctk.CTkLabel(
-            bottom_bar,
-            text="생성된 프롬프트 내용을 직접 수정한 뒤 실행할 수 있습니다.",
-            font=self._font(size=11),
-            text_color=("gray45", "gray65"),
-            anchor="w",
+        ctk.CTkLabel(
+            exec_mode_row,
+            text="실행 방식:",
+            font=self._font(size=12, weight="bold"),
+        ).grid(row=0, column=0, padx=(10, 8), pady=6, sticky="w")
+
+        self.exec_mode_menu = ctk.CTkOptionMenu(
+            exec_mode_row,
+            variable=self.exec_mode_var,
+            values=list(EXECUTION_MODES),
+            height=30,
+            font=self._font(size=12),
+            command=self._on_execution_mode_changed,
         )
-        hint_label.grid(row=0, column=0, sticky="w")
+        self.exec_mode_menu.grid(row=0, column=1, padx=(0, 10), pady=6, sticky="ew")
 
-        self.open_output_btn = ctk.CTkButton(
-            bottom_bar,
+        # [A] 웹 AI 브릿지 패널 (기본 표시)
+        self.web_bridge_panel = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray95", "gray18"))
+        self.web_bridge_panel.grid_columnconfigure(0, weight=1)
+
+        step1_row = ctk.CTkFrame(self.web_bridge_panel, fg_color="transparent")
+        step1_row.grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        step1_row.grid_columnconfigure(1, weight=1)
+
+        self.web_ai_site_menu = ctk.CTkOptionMenu(
+            step1_row,
+            variable=self.web_ai_site_var,
+            values=list(WEB_AI_SITES.keys()),
+            width=125,
+            height=32,
+            font=self._font(size=12),
+        )
+        self.web_ai_site_menu.grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        self.step1_copy_open_btn = ctk.CTkButton(
+            step1_row,
+            text="1. 전체 프롬프트 복사 & AI 웹사이트 열기",
+            height=32,
+            font=self._font(size=12, weight="bold"),
+            command=self._on_web_bridge_step1,
+        )
+        self.step1_copy_open_btn.grid(row=0, column=1, sticky="ew")
+
+        resp_header = ctk.CTkFrame(self.web_bridge_panel, fg_color="transparent")
+        resp_header.grid(row=1, column=0, padx=10, pady=(0, 4), sticky="ew")
+        resp_header.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            resp_header,
+            text="AI 답변(JSON) 붙여넣기:",
+            font=self._font(size=12, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.paste_clipboard_btn = ctk.CTkButton(
+            resp_header,
+            text="클립보드에서 바로 붙여넣기",
+            width=165,
+            height=26,
+            font=self._font(size=11),
+            fg_color=("gray75", "gray30"),
+            text_color=("gray10", "gray90"),
+            hover_color=("gray65", "gray40"),
+            command=self._on_paste_from_clipboard,
+        )
+        self.paste_clipboard_btn.grid(row=0, column=1, sticky="e")
+
+        self.ai_response_textbox = ctk.CTkTextbox(
+            self.web_bridge_panel,
+            height=82,
+            font=self._font(size=11),
+            corner_radius=8,
+            wrap="word",
+        )
+        self.ai_response_textbox.grid(row=2, column=0, padx=10, pady=(0, 8), sticky="ew")
+
+        step2_row = ctk.CTkFrame(self.web_bridge_panel, fg_color="transparent")
+        step2_row.grid(row=3, column=0, padx=10, pady=(0, 10), sticky="ew")
+        step2_row.grid_columnconfigure(1, weight=1)
+
+        self.web_open_output_btn = ctk.CTkButton(
+            step2_row,
+            text="결과 폴더 열기",
+            width=115,
+            height=34,
+            font=self._font(size=12, weight="bold"),
+            state="disabled",
+            fg_color=("#1f6aa5", "#1f6aa5"),
+            hover_color=("#144870", "#144870"),
+            command=self._on_open_output_folder,
+        )
+        self.web_open_output_btn.grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        self.step2_build_doc_btn = ctk.CTkButton(
+            step2_row,
+            text="2. AI 답변으로 실제 문서(.docx / .pptx) 생성하기",
+            height=34,
+            font=self._font(size=12, weight="bold"),
+            fg_color=("#2e7d32", "#2e7d32"),
+            hover_color=("#1b5e20", "#1b5e20"),
+            command=self._on_web_bridge_step2,
+        )
+        self.step2_build_doc_btn.grid(row=0, column=1, sticky="ew")
+
+        # [B] 로컬 AI(Ollama) / API 직접 연결 패널
+        self.direct_exec_panel = ctk.CTkFrame(card, corner_radius=8, fg_color=("gray95", "gray18"))
+        self.direct_exec_panel.grid_columnconfigure(1, weight=1)
+
+        self.ollama_model_label = ctk.CTkLabel(
+            self.direct_exec_panel,
+            text="Ollama 모델:",
+            font=self._font(size=12, weight="bold"),
+        )
+        self.ollama_model_entry = ctk.CTkEntry(
+            self.direct_exec_panel,
+            placeholder_text=DEFAULT_OLLAMA_MODEL,
+            height=30,
+            font=self._font(size=12),
+        )
+        self.ollama_model_entry.insert(0, DEFAULT_OLLAMA_MODEL)
+
+        self.direct_open_output_btn = ctk.CTkButton(
+            self.direct_exec_panel,
             text="결과 폴더 열기",
             width=120,
             height=36,
@@ -492,52 +620,92 @@ class AIDocAutomationApp(ctk.CTk):
             hover_color=("#144870", "#144870"),
             command=self._on_open_output_folder,
         )
-        self.open_output_btn.grid(row=0, column=1, padx=(0, 8), sticky="e")
 
         self.execute_btn = ctk.CTkButton(
-            bottom_bar,
+            self.direct_exec_panel,
             text="문서 생성 실행",
-            width=140,
             height=36,
             font=self._font(size=13, weight="bold"),
             fg_color=("#2e7d32", "#2e7d32"),
             hover_color=("#1b5e20", "#1b5e20"),
             command=self._on_execute_document_generation,
         )
-        self.execute_btn.grid(row=0, column=2, sticky="e")
+
+        self._on_execution_mode_changed(self.exec_mode_var.get())
 
     def _build_log_section(self) -> None:
         card = ctk.CTkFrame(self, corner_radius=12)
-        card.grid(row=2, column=0, columnspan=2, padx=20, pady=(4, 16), sticky="ew")
+        card.grid(row=3, column=0, columnspan=2, padx=20, pady=(4, 14), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
-        section_title = ctk.CTkLabel(
+        ctk.CTkLabel(
             card,
             text="작업 로그 및 상태",
             font=self._font(size=13, weight="bold"),
             anchor="w",
-        )
-        section_title.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="w")
+        ).grid(row=0, column=0, padx=14, pady=(8, 4), sticky="w")
 
         self.log_textbox = ctk.CTkTextbox(
             card,
-            height=110,
+            height=105,
             font=self._font(size=12),
             corner_radius=8,
             wrap="word",
         )
-        self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 12), sticky="ew")
+        self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 10), sticky="ew")
         self.log_textbox.configure(state="disabled")
+
+    def _on_execution_mode_changed(self, selected_exec_mode: str) -> None:
+        if selected_exec_mode == EXECUTION_MODES[0]:
+            self.direct_exec_panel.grid_forget()
+            self.web_bridge_panel.grid(row=3, column=0, padx=14, pady=(0, 12), sticky="ew")
+            return
+
+        self.web_bridge_panel.grid_forget()
+        self.direct_exec_panel.grid(row=3, column=0, padx=14, pady=(0, 12), sticky="ew")
+
+        self.ollama_model_label.grid_forget()
+        self.ollama_model_entry.grid_forget()
+        self.direct_open_output_btn.grid_forget()
+        self.execute_btn.grid_forget()
+
+        if selected_exec_mode == EXECUTION_MODES[1]:
+            # 로컬 Ollama
+            self.ollama_model_label.grid(row=0, column=0, padx=(10, 8), pady=(10, 6), sticky="w")
+            self.ollama_model_entry.grid(row=0, column=1, padx=(0, 10), pady=(10, 6), sticky="ew")
+            self.direct_open_output_btn.grid(row=1, column=0, padx=(10, 8), pady=(0, 10), sticky="w")
+            self.execute_btn.grid(row=1, column=1, padx=(0, 10), pady=(0, 10), sticky="ew")
+        else:
+            # API 직접 연결
+            self.direct_open_output_btn.grid(row=0, column=0, padx=(10, 8), pady=10, sticky="w")
+            self.execute_btn.grid(row=0, column=1, padx=(0, 10), pady=10, sticky="ew")
+            if not self._api_drawer_open and not self.api_key_entry.get().strip():
+                self._toggle_api_drawer()
+
+    def _copy_to_clipboard(self, text: str) -> None:
+        try:
+            import pyperclip
+
+            pyperclip.copy(text)
+        except Exception:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update()
+
+    def _paste_from_clipboard(self) -> str:
+        try:
+            import pyperclip
+
+            return pyperclip.paste()
+        except Exception:
+            return self.clipboard_get()
 
     def _on_save_api_key(self) -> None:
         raw_key = self.api_key_entry.get()
         try:
             env_path = save_api_key_to_env(raw_key)
-        except ValueError as exc:
-            messagebox.showwarning("API 키 확인", str(exc))
-            return
-        except OSError as exc:
-            messagebox.showerror("저장 오류", f".env 파일 저장 중 오류가 발생했습니다:\n{exc}")
+        except (ValueError, ImportError, OSError) as exc:
+            messagebox.showwarning("API 키 저장 오류", str(exc))
             return
 
         self._append_log(f"Gemini API 키가 안전하게 저장되었습니다. ({env_path})")
@@ -570,7 +738,6 @@ class AIDocAutomationApp(ctk.CTk):
         self.log_textbox.configure(state="disabled")
 
     def _on_window_focus_in(self, event: object) -> None:
-        # 외부 에디터에서 페르소나 .md 파일을 추가/수정한 뒤 창으로 복귀할 때 목록 자동 반영
         if getattr(event, "widget", None) is self and self.current_project is not None:
             self._refresh_persona_list(silent=True)
 
@@ -609,7 +776,8 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.selected_template_path = None
         self.detected_placeholders = []
-        self.open_output_btn.configure(state="normal")
+        self.web_open_output_btn.configure(state="normal")
+        self.direct_open_output_btn.configure(state="normal")
         self._update_template_status_ui()
         self._refresh_reference_list()
         self._refresh_persona_list()
@@ -623,10 +791,7 @@ class AIDocAutomationApp(ctk.CTk):
         is_template_mode = self.mode_var.get() == "모드 2"
         if self.selected_template_path is None:
             hint = "선택된 양식: 없음" if is_template_mode else "선택된 양식: 없음 (모드 2 선택 시 활성화)"
-            self.template_name_label.configure(
-                text=hint,
-                text_color=("gray40", "gray70"),
-            )
+            self.template_name_label.configure(text=hint, text_color=("gray40", "gray70"))
             self.template_tags_label.configure(text="감지된 입력 항목: -")
             return
 
@@ -635,8 +800,9 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=("#1f6aa5", "#5dade2"),
         )
         if self.detected_placeholders:
-            tags_preview = ", ".join(self.detected_placeholders)
-            self.template_tags_label.configure(text=f"감지된 입력 항목: {tags_preview}")
+            self.template_tags_label.configure(
+                text=f"감지된 입력 항목: {', '.join(self.detected_placeholders)}"
+            )
         else:
             self.template_tags_label.configure(
                 text="감지된 입력 항목: 없음 ({{태그}}가 포함된 양식을 사용해주세요)"
@@ -740,26 +906,24 @@ class AIDocAutomationApp(ctk.CTk):
             widget.destroy()
 
         if self.current_project is None:
-            empty_label = ctk.CTkLabel(
+            ctk.CTkLabel(
                 self.file_list_frame,
                 text="작업 폴더를 먼저 연결하면 참고자료 목록이 표시됩니다.",
                 font=self._font(size=12),
                 text_color=("gray45", "gray65"),
-            )
-            empty_label.grid(row=0, column=0, padx=10, pady=28)
+            ).grid(row=0, column=0, padx=10, pady=28)
             return
 
         reference_dir = self.current_project.subfolders["01_참고자료"]
         files = list_reference_files(reference_dir)
 
         if not files:
-            empty_label = ctk.CTkLabel(
+            ctk.CTkLabel(
                 self.file_list_frame,
                 text="추가된 참고자료가 없습니다.\n상단 버튼으로 파일을 추가해보세요.",
                 font=self._font(size=12),
                 text_color=("gray45", "gray65"),
-            )
-            empty_label.grid(row=0, column=0, padx=10, pady=28)
+            ).grid(row=0, column=0, padx=10, pady=28)
             return
 
         for idx, file_path in enumerate(files):
@@ -772,15 +936,14 @@ class AIDocAutomationApp(ctk.CTk):
             row_frame.grid_columnconfigure(0, weight=1)
 
             size_text = _format_file_size(file_path.stat().st_size)
-            name_label = ctk.CTkLabel(
+            ctk.CTkLabel(
                 row_frame,
                 text=f"{file_path.name} ({size_text})",
                 font=self._font(size=12),
                 anchor="w",
-            )
-            name_label.grid(row=0, column=0, padx=10, pady=6, sticky="w")
+            ).grid(row=0, column=0, padx=10, pady=6, sticky="w")
 
-            delete_btn = ctk.CTkButton(
+            ctk.CTkButton(
                 row_frame,
                 text="삭제",
                 width=54,
@@ -789,8 +952,7 @@ class AIDocAutomationApp(ctk.CTk):
                 fg_color=("#d9534f", "#c9302c"),
                 hover_color=("#c9302c", "#ac2925"),
                 command=lambda p=file_path: self._on_delete_reference_file(p),
-            )
-            delete_btn.grid(row=0, column=1, padx=8, pady=5, sticky="e")
+            ).grid(row=0, column=1, padx=8, pady=5, sticky="e")
 
     def _refresh_persona_list(self, silent: bool = False) -> None:
         if self.current_project is None:
@@ -807,10 +969,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.persona_map = {path.name: path for path in persona_files}
 
         if not persona_files:
-            self.persona_dropdown.configure(
-                values=["(.md 파일 없음)"],
-                state="disabled",
-            )
+            self.persona_dropdown.configure(values=["(.md 파일 없음)"], state="disabled")
             self.persona_var.set("(.md 파일 없음)")
             if not silent:
                 self._append_log("안내: '00_페르소나_설정' 폴더에 .md 파일이 없습니다.")
@@ -866,12 +1025,12 @@ class AIDocAutomationApp(ctk.CTk):
 
         return parse_res
 
-    def _on_generate_prompt(self) -> None:
+    def _on_generate_prompt(self) -> bool:
         if self.current_project is None:
             warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
             messagebox.showwarning("프로젝트 미연결", warning_msg)
             self._append_log(f"안내: {warning_msg}")
-            return
+            return False
 
         mode = self.mode_var.get()
         self._refresh_persona_list(silent=True)
@@ -893,7 +1052,7 @@ class AIDocAutomationApp(ctk.CTk):
                 warning_msg = "모드 2에서는 먼저 [양식 파일 선택] 버튼으로 .docx 또는 .pptx 양식을 선택해주세요."
                 messagebox.showwarning("양식 미선택", warning_msg)
                 self._append_log(f"안내: {warning_msg}")
-                return
+                return False
 
             persona_content = ""
             if persona_path is not None:
@@ -916,20 +1075,19 @@ class AIDocAutomationApp(ctk.CTk):
             except ValueError as exc:
                 messagebox.showwarning("양식 확인", str(exc))
                 self._append_log(f"경고: {exc}")
-                return
+                return False
 
             self.prompt_textbox.delete("1.0", "end")
             self.prompt_textbox.insert("1.0", generated)
             self._append_log(
                 f"[모드 2] 양식 채우기 프롬프트가 생성되었습니다. "
-                f"(양식: {self.selected_template_path.name}, 항목: {len(self.detected_placeholders)}개, "
-                f"참고자료: {parse_res.success_count}개)"
+                f"(양식: {self.selected_template_path.name}, 항목: {len(self.detected_placeholders)}개)"
             )
-            return
+            return True
 
         if persona_path is None:
             messagebox.showwarning("페르소나 선택", "적용할 페르소나(.md) 파일을 선택해주세요.")
-            return
+            return False
 
         try:
             persona_content = read_persona_content(persona_path)
@@ -944,35 +1102,37 @@ class AIDocAutomationApp(ctk.CTk):
         except ValueError as exc:
             messagebox.showwarning("입력 확인", str(exc))
             self._append_log(f"경고: {exc}")
-            return
+            return False
         except OSError as exc:
             messagebox.showerror("페르소나 읽기 오류", f"페르소나 파일을 읽는 중 오류가 발생했습니다:\n{exc}")
             self._append_log(f"오류: 페르소나 읽기 실패 ({exc})")
-            return
+            return False
 
         self.prompt_textbox.delete("1.0", "end")
         self.prompt_textbox.insert("1.0", generated)
         self._append_log(
             f"[모드 1] 프롬프트가 자동 생성되었습니다. (형식: {self.output_format_var.get()}, "
-            f"페르소나: {selected_name}, 참고자료: {parse_res.success_count}개)"
+            f"페르소나: {selected_name})"
         )
+        return True
 
-    def _on_execute_document_generation(self) -> None:
-        if self._is_generating:
-            return
-
+    def _prepare_current_payload(self) -> object | None:
         if self.current_project is None:
             warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
             messagebox.showwarning("프로젝트 미연결", warning_msg)
             self._append_log(f"안내: {warning_msg}")
-            return
+            return None
 
         mode = self.mode_var.get()
         if mode == "모드 2" and self.selected_template_path is None:
             warning_msg = "모드 2에서는 먼저 [양식 파일 선택] 버튼으로 .docx 또는 .pptx 양식을 선택해주세요."
             messagebox.showwarning("양식 미선택", warning_msg)
             self._append_log(f"안내: {warning_msg}")
-            return
+            return None
+
+        if not self.prompt_textbox.get("1.0", "end").strip():
+            if not self._on_generate_prompt():
+                return None
 
         final_prompt = self.prompt_textbox.get("1.0", "end")
         reference_dir = self.current_project.subfolders["01_참고자료"]
@@ -981,7 +1141,7 @@ class AIDocAutomationApp(ctk.CTk):
         parse_res = self._parse_and_log_references(reference_dir)
 
         try:
-            payload = prepare_execution_payload(
+            return prepare_execution_payload(
                 final_prompt=final_prompt,
                 reference_files=reference_files,
                 output_format=self.output_format_var.get(),
@@ -994,30 +1154,135 @@ class AIDocAutomationApp(ctk.CTk):
         except ValueError as exc:
             messagebox.showwarning("프롬프트 확인", str(exc))
             self._append_log(f"경고: {exc}")
+            return None
+
+    def _on_web_bridge_step1(self) -> None:
+        payload = self._prepare_current_payload()
+        if payload is None:
             return
 
+        clipboard_prompt = build_ai_request_prompt(
+            full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
+            mode=payload.mode,  # type: ignore[attr-defined]
+            placeholders=payload.placeholders,  # type: ignore[attr-defined]
+        )
+        self._copy_to_clipboard(clipboard_prompt)
+
+        site_name = self.web_ai_site_var.get()
+        site_url = WEB_AI_SITES.get(site_name, "https://gemini.google.com/")
+        webbrowser.open(site_url)
+
+        guide_msg = (
+            "프롬프트가 복사되었습니다! 열린 AI 창에 Ctrl+V로 붙여넣고, "
+            "AI의 답변을 복사한 뒤 아래 칸에 붙여넣으세요."
+        )
+        self._append_log(
+            f"[웹 AI 연동 STEP 1] 전체 프롬프트({len(clipboard_prompt):,}자)를 클립보드에 복사하고 "
+            f"'{site_name}'을(를) 열었습니다."
+        )
+        messagebox.showinfo("프롬프트 복사 완료", guide_msg)
+
+    def _on_paste_from_clipboard(self) -> None:
+        try:
+            text = self._paste_from_clipboard()
+        except Exception as exc:
+            messagebox.showwarning("클립보드 오류", f"클립보드에서 텍스트를 읽어오지 못했습니다:\n{exc}")
+            return
+
+        if not text or not text.strip():
+            messagebox.showinfo("클립보드 비어 있음", "클립보드에 복사된 텍스트가 없습니다.")
+            return
+
+        self.ai_response_textbox.delete("1.0", "end")
+        self.ai_response_textbox.insert("1.0", text)
+        self._append_log(f"클립보드에서 AI 응답({len(text):,}자)을 붙여넣었습니다.")
+
+    def _on_web_bridge_step2(self) -> None:
+        if self.current_project is None:
+            warning_msg = "먼저 프로젝트 폴더를 생성하거나 연결해주세요."
+            messagebox.showwarning("프로젝트 미연결", warning_msg)
+            self._append_log(f"안내: {warning_msg}")
+            return
+
+        raw_response = self.ai_response_textbox.get("1.0", "end")
+        mode = self.mode_var.get()
+        if mode == "모드 2" and self.selected_template_path is None:
+            messagebox.showwarning("양식 미선택", "모드 2에서는 먼저 양식 파일을 선택해주세요.")
+            return
+
+        try:
+            ai_data = parse_ai_json_response(
+                raw_response,
+                mode=mode,
+                placeholders=self.detected_placeholders if mode == "모드 2" else None,
+            )
+            saved_path = generate_document_file(
+                data=ai_data,
+                output_format=self.output_format_var.get(),
+                output_dir=self.current_project.subfolders["02_작성할_문서"],
+                mode=mode,
+                template_path=self.selected_template_path if mode == "모드 2" else None,
+            )
+        except Exception as exc:
+            err_msg = str(exc) or exc.__class__.__name__
+            self._append_log(f"오류: 웹 AI 응답 변환 실패 - {err_msg}")
+            messagebox.showerror("문서 변환 실패", f"AI 답변을 문서로 변환하는 중 오류가 발생했습니다:\n{err_msg}")
+            return
+
+        self.web_open_output_btn.configure(state="normal")
+        self.direct_open_output_btn.configure(state="normal")
+        self._append_log(f"[웹 AI 연동 STEP 2] 문서 생성 완료! 저장 경로: {saved_path}")
+        messagebox.showinfo(
+            "문서 생성 완료",
+            f"AI 답변을 바탕으로 문서가 생성되었습니다.\n\n저장 경로:\n{saved_path}",
+        )
+
+    def _on_execute_document_generation(self) -> None:
+        if self._is_generating:
+            return
+
+        payload = self._prepare_current_payload()
+        if payload is None:
+            return
+
+        exec_mode = self.exec_mode_var.get()
         api_key = self.api_key_entry.get().strip()
+        ollama_model = self.ollama_model_entry.get().strip() or DEFAULT_OLLAMA_MODEL
+
         self._is_generating = True
         self.execute_btn.configure(state="disabled", text="AI 생성 중...")
-        self._append_log(
-            f"Gemini API 호출을 시작합니다... (모드: {payload.mode}, 형식: {payload.output_format})"
-        )
+        self._append_log(f"문서 생성을 시작합니다... ({exec_mode})")
 
         worker = threading.Thread(
             target=self._run_generation_worker,
-            args=(payload, api_key),
+            args=(payload, exec_mode, api_key, ollama_model),
             daemon=True,
         )
         worker.start()
 
-    def _run_generation_worker(self, payload: object, api_key: str) -> None:
+    def _run_generation_worker(
+        self,
+        payload: object,
+        exec_mode: str,
+        api_key: str,
+        ollama_model: str,
+    ) -> None:
         try:
-            ai_data = generate_document_json(
-                full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
-                mode=payload.mode,  # type: ignore[attr-defined]
-                api_key=api_key,
-                placeholders=payload.placeholders,  # type: ignore[attr-defined]
-            )
+            if exec_mode == EXECUTION_MODES[1]:
+                ai_data = generate_document_json_ollama(
+                    full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
+                    mode=payload.mode,  # type: ignore[attr-defined]
+                    placeholders=payload.placeholders,  # type: ignore[attr-defined]
+                    model=ollama_model,
+                )
+            else:
+                ai_data = generate_document_json(
+                    full_prompt=payload.full_prompt,  # type: ignore[attr-defined]
+                    mode=payload.mode,  # type: ignore[attr-defined]
+                    api_key=api_key,
+                    placeholders=payload.placeholders,  # type: ignore[attr-defined]
+                )
+
             saved_path = generate_document_file(
                 data=ai_data,
                 output_format=payload.output_format,  # type: ignore[attr-defined]
@@ -1033,7 +1298,8 @@ class AIDocAutomationApp(ctk.CTk):
     def _on_generation_success(self, saved_path: Path) -> None:
         self._is_generating = False
         self.execute_btn.configure(state="normal", text="문서 생성 실행")
-        self.open_output_btn.configure(state="normal")
+        self.web_open_output_btn.configure(state="normal")
+        self.direct_open_output_btn.configure(state="normal")
         self._append_log(f"문서 생성 완료! 저장 경로: {saved_path}")
         messagebox.showinfo(
             "문서 생성 완료",
@@ -1045,11 +1311,6 @@ class AIDocAutomationApp(ctk.CTk):
         self.execute_btn.configure(state="normal", text="문서 생성 실행")
         self._append_log(f"오류: 문서 생성 실패 - {error_message}")
         messagebox.showerror("문서 생성 실패", f"문서 생성 중 오류가 발생했습니다:\n{error_message}")
-
-        messagebox.showinfo(
-            "프롬프트 확정 완료",
-            "최종 프롬프트와 참고자료 경로가 정상적으로 준비되었습니다.\n하단 작업 로그에서 상세 내용을 확인할 수 있습니다.",
-        )
 
 
 def main() -> None:
