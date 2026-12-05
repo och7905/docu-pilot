@@ -61,8 +61,8 @@ THEME: dict[str, tuple[str, str]] = {
     "border": ("#E2E8F0", "#1F2937"),
     "border_strong": ("#CBD5E1", "#334155"),
     "text_primary": ("#0F172A", "#F8FAFC"),
-    "text_secondary": ("#475569", "#94A3B8"),
-    "text_muted": ("#64748B", "#64748B"),
+    "text_secondary": ("#475569", "#CBD5E1"),
+    "text_muted": ("#64748B", "#94A3B8"),
     "accent": ("#4F46E5", "#6366F1"),
     "accent_hover": ("#4338CA", "#4F46E5"),
     "badge_bg": ("#EEF2FF", "#1E1B4B"),
@@ -203,6 +203,7 @@ class AIDocAutomationApp(ctk.CTk):
             "fg_color": THEME["secondary_btn"],
             "hover_color": THEME["secondary_hover"],
             "text_color": THEME["text_primary"],
+            "text_color_disabled": ("#94A3B8", "#64748B"),
             "border_width": 1,
             "border_color": THEME["border_strong"],
         }
@@ -212,6 +213,7 @@ class AIDocAutomationApp(ctk.CTk):
             "fg_color": THEME["accent"],
             "hover_color": THEME["accent_hover"],
             "text_color": "#FFFFFF",
+            "text_color_disabled": "#CBD5E1",
         }
 
     def _option_menu_kwargs(self) -> dict[str, object]:
@@ -220,6 +222,7 @@ class AIDocAutomationApp(ctk.CTk):
             "button_color": THEME["surface_subtle"],
             "button_hover_color": THEME["border_strong"],
             "text_color": THEME["text_primary"],
+            "text_color_disabled": ("#94A3B8", "#64748B"),
             "dropdown_fg_color": THEME["surface"],
             "dropdown_hover_color": THEME["surface_subtle"],
             "dropdown_text_color": THEME["text_primary"],
@@ -402,7 +405,7 @@ class AIDocAutomationApp(ctk.CTk):
 
     def _build_left_column(self) -> None:
         left_frame = ctk.CTkFrame(self, fg_color="transparent")
-        left_frame.grid(row=2, column=0, padx=(20, 8), pady=2, sticky="nsew")
+        left_frame.grid(row=2, column=0, padx=(16, 8), pady=4, sticky="nsew")
         left_frame.grid_columnconfigure(0, weight=1)
         left_frame.grid_rowconfigure(1, weight=1)
 
@@ -410,13 +413,18 @@ class AIDocAutomationApp(ctk.CTk):
         self._build_reference_section(left_frame)
 
     def _build_right_column(self) -> None:
-        right_frame = ctk.CTkFrame(self, fg_color="transparent")
-        right_frame.grid(row=2, column=1, padx=(8, 20), pady=2, sticky="nsew")
-        right_frame.grid_columnconfigure(0, weight=1)
-        right_frame.grid_rowconfigure(1, weight=1)
+        right_scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=THEME["border_strong"],
+            scrollbar_button_hover_color=THEME["text_muted"],
+        )
+        right_scroll.grid(row=2, column=1, padx=(8, 16), pady=4, sticky="nsew")
+        right_scroll.grid_columnconfigure(0, weight=1)
 
-        self._build_doc_settings_section(right_frame)
-        self._build_prompt_and_exec_section(right_frame)
+        self._build_doc_settings_section(right_scroll)
+        self._build_prompt_and_exec_section(right_scroll)
 
     def _build_project_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(
@@ -725,7 +733,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.topic_textbox = ctk.CTkTextbox(
             card,
-            height=46,
+            height=40,
             font=self._font(size=12),
             corner_radius=8,
             fg_color=THEME["surface_subtle"],
@@ -734,7 +742,7 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=THEME["text_primary"],
             wrap="word",
         )
-        self.topic_textbox.grid(row=5, column=0, padx=14, pady=(0, 10), sticky="ew")
+        self.topic_textbox.grid(row=5, column=0, padx=12, pady=(0, 8), sticky="ew")
 
     def _build_prompt_and_exec_section(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(
@@ -744,13 +752,12 @@ class AIDocAutomationApp(ctk.CTk):
             border_width=1,
             border_color=THEME["border"],
         )
-        card.grid(row=1, column=0, sticky="nsew")
+        card.grid(row=1, column=0, sticky="ew")
         card.grid_columnconfigure(0, weight=1)
-        card.grid_rowconfigure(1, weight=1)
 
         # 프롬프트 미리보기 헤더
         header_row = self._create_step_header(card, "STEP 04", "프롬프트 미리보기 & AI 실행")
-        header_row.grid(row=0, column=0, padx=14, pady=(10, 4), sticky="ew")
+        header_row.grid(row=0, column=0, padx=12, pady=(8, 4), sticky="ew")
 
         self.generate_prompt_btn = ctk.CTkButton(
             header_row,
@@ -766,7 +773,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.prompt_textbox = ctk.CTkTextbox(
             card,
-            height=74,
+            height=58,
             font=self._font(size=11),
             corner_radius=8,
             fg_color=THEME["surface_subtle"],
@@ -775,7 +782,7 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=THEME["text_primary"],
             wrap="word",
         )
-        self.prompt_textbox.grid(row=1, column=0, padx=14, pady=(0, 6), sticky="nsew")
+        self.prompt_textbox.grid(row=1, column=0, padx=12, pady=(0, 6), sticky="ew")
 
         # 저장 방식 + 실행 방식 컴팩트 설정 영역
         options_frame = ctk.CTkFrame(
@@ -908,7 +915,7 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.ai_response_textbox = ctk.CTkTextbox(
             self.web_bridge_panel,
-            height=74,
+            height=58,
             font=self._font(size=11),
             corner_radius=8,
             fg_color=THEME["surface"],
@@ -917,7 +924,7 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=THEME["text_primary"],
             wrap="word",
         )
-        self.ai_response_textbox.grid(row=2, column=0, padx=10, pady=(0, 8), sticky="ew")
+        self.ai_response_textbox.grid(row=2, column=0, padx=10, pady=(0, 6), sticky="ew")
 
         step2_row = ctk.CTkFrame(self.web_bridge_panel, fg_color="transparent")
         step2_row.grid(row=3, column=0, padx=10, pady=(0, 8), sticky="ew")
@@ -927,7 +934,7 @@ class AIDocAutomationApp(ctk.CTk):
             step2_row,
             text="결과 폴더 열기",
             width=115,
-            height=34,
+            height=36,
             corner_radius=8,
             font=self._font(size=12, weight="bold"),
             state="disabled",
@@ -939,7 +946,7 @@ class AIDocAutomationApp(ctk.CTk):
         self.step2_build_doc_btn = ctk.CTkButton(
             step2_row,
             text="2. AI 답변으로 실제 문서(.docx / .pptx) 생성하기",
-            height=34,
+            height=36,
             corner_radius=8,
             font=self._font(size=12, weight="bold"),
             command=self._on_web_bridge_step2,
@@ -1065,11 +1072,11 @@ class AIDocAutomationApp(ctk.CTk):
             border_width=1,
             border_color=THEME["border"],
         )
-        card.grid(row=3, column=0, columnspan=2, padx=20, pady=(6, 14), sticky="ew")
+        card.grid(row=3, column=0, columnspan=2, padx=16, pady=(6, 12), sticky="ew")
         card.grid_columnconfigure(0, weight=1)
 
         progress_row = ctk.CTkFrame(card, fg_color="transparent")
-        progress_row.grid(row=0, column=0, padx=14, pady=(8, 4), sticky="ew")
+        progress_row.grid(row=0, column=0, padx=12, pady=(8, 4), sticky="ew")
         progress_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -1078,7 +1085,7 @@ class AIDocAutomationApp(ctk.CTk):
             font=self._font(size=12, weight="bold"),
             text_color=THEME["text_primary"],
             anchor="w",
-        ).grid(row=0, column=0, padx=(0, 14), sticky="w")
+        ).grid(row=0, column=0, padx=(0, 12), sticky="w")
 
         self.progress_label = ctk.CTkLabel(
             progress_row,
@@ -1087,7 +1094,7 @@ class AIDocAutomationApp(ctk.CTk):
             text_color=THEME["text_secondary"],
             anchor="e",
         )
-        self.progress_label.grid(row=0, column=1, padx=(0, 10), sticky="e")
+        self.progress_label.grid(row=0, column=1, padx=(0, 8), sticky="e")
 
         self.progress_bar = ctk.CTkProgressBar(
             progress_row,
@@ -1102,16 +1109,16 @@ class AIDocAutomationApp(ctk.CTk):
 
         self.log_textbox = ctk.CTkTextbox(
             card,
-            height=88,
+            height=72,
             font=self._font(size=11),
             corner_radius=8,
             fg_color=THEME["surface_subtle"],
             border_width=1,
             border_color=THEME["border"],
-            text_color=THEME["text_secondary"],
+            text_color=("#334155", "#E2E8F0"),
             wrap="word",
         )
-        self.log_textbox.grid(row=1, column=0, padx=14, pady=(0, 10), sticky="ew")
+        self.log_textbox.grid(row=1, column=0, padx=12, pady=(0, 10), sticky="ew")
         self.log_textbox.configure(state="disabled")
 
     def _on_api_provider_changed(self, provider: str) -> None:
